@@ -1,0 +1,28 @@
+[Unit]
+Description=Silo disk and cache scan
+Documentation=https://github.com/your-moon/silo/tree/main/docs
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=silo
+# docker: the Engine API socket. systemd-journal: read the gitlab-runner journal for job durations (journal read only).
+SupplementaryGroups=docker systemd-journal
+EnvironmentFile=-/etc/silo/scan.env
+ExecStart=/usr/local/bin/silo scan --config /etc/silo/silo.yaml --state-dir /var/lib/silo/local --top 5 $SILO_SCAN_ARGS
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+MemoryMax=1G
+# Reads every directory the config names (runner homes are 0700), writes only its state dir.
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/silo
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

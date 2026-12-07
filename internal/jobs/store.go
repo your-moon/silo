@@ -1,0 +1,230 @@
+package jobs
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// Retention is how long Silo keeps a job. The runner's journal may not survive a reboot, so this copy is the record.
+	Retention = 30 * 24 * time.Hour
+	// FirstRead is how far back the very first read goes.
+	FirstRead = 7 * 24 * time.Hour
+
+	StoreFile  = "jobs.json.gz"
+	CursorFile = "journal.cursor"
+)
+
+// Store is a directory's job record: jobs.json.gz and, on a host that reads a journal, journal.cursor.
+type Store struct{ Dir string }
+
+// Load returns the jobs on record, oldest first. A missing file is an empty record.
+func (s Store) Load() ([]Job, error) {
+	b, err := os.ReadFile(filepath.Join(s.Dir, StoreFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, err
+	}
+	var js []Job
+	if err := json.Unmarshal(raw, &js); err != nil {
+		return nil, err
+	}
+	return js, nil
+}
+
+// Merge adds fresh to old, once per job id (the newer record wins, so a replayed snapshot changes nothing),
+// drops what is older than Retention at now, and returns the result oldest first with the number of ids that
+// were new.
+func Merge(old, fresh []Job, now time.Time) (merged []Job, added int) {
+	byID := make(map[int64]Job, len(old)+len(fresh))
+	for _, j := range old {
+		byID[j.ID] = j
+	}
+	for _, j := range fresh {
+		if _, seen := byID[j.ID]; !seen {
+			added++
+		}
+		byID[j.ID] = j
+	}
+	for _, j := range byID {
+		if now.Sub(j.Time) <= Retention {
+			merged = append(merged, j)
+		}
+	}
+	sort.Slice(merged, func(i, k int) bool {
+		if !merged[i].Time.Equal(merged[k].Time) {
+			return merged[i].Time.Before(merged[k].Time)
+		}
+		return merged[i].ID < merged[k].ID
+	})
+	return merged, added
+}
+
+// Add merges fresh into the record on disk and returns how many ids were new.
+func (s Store) Add(fresh []Job, now time.Time) (int, error) {
+	if len(fresh) == 0 {
+		return 0, nil // nothing to record: leave no file behind for a host that never ran a job
+	}
+	old, err := s.Load()
+	if err != nil {
+		return 0, err
+	}
+	merged, added := Merge(old, fresh, now)
+	return added, s.save(merged)
+}
+
+func (s Store) save(js []Job) error {
+	if js == nil {
+		js = []Job{}
+	}
+	raw, err := json.Marshal(js)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	zw.Write(raw)
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	return writeAtomic(s.Dir, StoreFile, buf.Bytes())
+}
+
+// Cursor is the journal position after the last entry read ("" before the first read).
+func (s Store) Cursor() string {
+	b, err := os.ReadFile(filepath.Join(s.Dir, CursorFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// SetCursor saves the journal position.
+func (s Store) SetCursor(c string) error {
+	if c == "" {
+		return nil
+	}
+	return writeAtomic(s.Dir, CursorFile, []byte(c+"\n"))
+}
+
+func writeAtomic(dir, name string, b []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".jobs-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, name))
+}
+
+// Source starts one journal read: the journal's JSON lines and its stderr. Tests fake it.
+type Source func(ctx context.Context, args []string) (stdout []byte, stderr string, err error)
+
+// Journalctl is the real Source.
+func Journalctl(ctx context.Context, args []string) ([]byte, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	var out, errb bytes.Buffer
+	cmd := exec.CommandContext(ctx, "journalctl", args...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	return out.Bytes(), errb.String(), err
+}
+
+// Result of one Collect.
+type Result struct {
+	New  []Job  // jobs not on record before this read
+	Note string // why nothing could be read ("" when the journal was read)
+}
+
+// Collect reads the runner journal after the saved cursor, records the jobs in the store (retention
+// applied), advances the cursor and returns the jobs that were new. Jobs are saved before the cursor moves,
+// and are keyed by id, so a read that dies halfway never loses a job and never counts one twice.
+// A host without gitlab-runner logs nothing and gets an empty result without a note.
+func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, error) {
+	if src == nil {
+		src = Journalctl
+	}
+	cur := s.Cursor()
+	stdout, stderr, err := src(ctx, Args(cur, FirstRead))
+	if nerr := CheckStderr(stderr); nerr != nil {
+		return Result{Note: nerr.Error()}, nil
+	}
+	if err != nil {
+		var ee *exec.ExitError
+		switch {
+		case errors.Is(err, exec.ErrNotFound):
+			return Result{Note: "journalctl not found: no job durations on this host"}, nil
+		case errors.As(err, &ee):
+			return Result{Note: "journalctl failed: " + firstLine(stderr)}, nil
+		}
+		return Result{Note: "journalctl: " + err.Error()}, nil
+	}
+	found, next, perr := ParseJournal(bytes.NewReader(stdout))
+	if perr != nil {
+		return Result{Note: "journal output unreadable: " + perr.Error()}, nil
+	}
+	old, err := s.Load()
+	if err != nil {
+		return Result{}, err
+	}
+	var fresh []Job
+	have := make(map[int64]bool, len(old))
+	for _, j := range old {
+		have[j.ID] = true
+	}
+	for _, j := range found {
+		if !have[j.ID] {
+			have[j.ID] = true
+			fresh = append(fresh, j)
+		}
+	}
+	merged, _ := Merge(old, fresh, now)
+	if err := s.save(merged); err != nil {
+		return Result{}, err
+	}
+	if err := s.SetCursor(next); err != nil {
+		return Result{}, err
+	}
+	return Result{New: fresh}, nil
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i > 0 {
+		s = s[:i]
+	}
+	return s
+}

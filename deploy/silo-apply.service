@@ -1,0 +1,28 @@
+[Unit]
+Description=Silo cleanup: keep each disk above its free-space headroom by evicting the least valuable regenerable cache bytes first
+Documentation=https://github.com/your-moon/silo/tree/main/docs
+After=silo-scan.service docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=silo
+SupplementaryGroups=docker
+EnvironmentFile=-/etc/silo/apply.env
+ExecStart=/usr/local/bin/silo apply --config /etc/silo/silo.yaml --state-dir /var/lib/silo/local --yes $SILO_APPLY_ARGS
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=20min
+MemoryMax=1G
+# Deletes inside cache dirs owned by the runner user. The sandbox is the last safety net: with
+# ProtectSystem=strict the only writable paths are /var/lib/silo and the clean: true roots,
+# which install.sh writes into silo-apply.service.d/roots.conf from `silo apply --print-roots`.
+AmbientCapabilities=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/silo
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

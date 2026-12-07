@@ -1,0 +1,267 @@
+# Fleet config, served by the pool server (silo serve --fleet /etc/silo/fleet.yaml).
+# Merge order for one host, lowest first: defaults, every group that lists it (in the order below), its own
+# entry under hosts. Maps merge key by key; lists (caches, disks, budgets, keep, owners) replace.
+# `silo config show HOST` prints what a host would fetch. A host not named here (a group's hosts: or
+# under hosts:) gets `defaults` with mode forced to observe until it is listed. The server never writes this file.
+#
+# This file reproduces examples/ci-1.yaml and examples/ci-2.yaml exactly (a test checks it), apart
+# from `mode`.
+#
+# mode: auto | observe | paused, at any level. observe plans and logs "would evict" every cycle and deletes
+# nothing; paused makes apply exit at once. Set paused under defaults to stop the whole fleet.
+
+# gitlab_url (fleet level): the GitLab that `silo memo` job tokens are verified against (GET /api/v4/job).
+# Without it every memo lookup misses and every record is refused.
+gitlab_url: https://gitlab.example.com
+
+# runner_pools (fleet level): runners that accept the same jobs, by runner_name as the runner journal logs it
+# (the Runner tokens table on the pool page lists the live names). The CI speed section compares job times
+# only inside a pool, and flags a project "cold" only against a host running a runner of the same pool.
+# ci-1 also runs runners that exist only there (they do not belong in the pool): ci-1-build,
+# ci-1-docker (docker executor: DB tests of 6-9 min) and ci-1-deploy (deploys).
+# Jobs of a runner in no pool are listed per runner and never compared.
+runner_pools:
+  shell: [ci-1-shared, ci-2]   # the same shell jobs, one runner on ci-1 and one on ci-2
+
+defaults:
+  mode: observe            # a host cleans only when its own entry (below) says mode: auto
+  apply:
+    volumes: []
+  alerts:
+    warn_pct: 85
+    crit_pct: 95
+    days_full: 7
+  scan_interval: 15m
+  docker: true
+  # Shared cache services (fleet level): measure only. The host measures them, apply never touches them, they
+  # count against no owner budget, and the pool page lists them with the hosts that use them.
+  services:
+    - {name: registry-mirror, host: ci-1, path: /srv/ci/data/ci-cache/registry-mirror, kind: mirror,   serves: [runners]}
+    - {name: athens,          host: ci-1, path: /srv/ci/data/ci-cache/athens,          kind: proxy,    serves: [runners]}
+    - {name: verdaccio,       host: ci-1, path: /srv/ci/data/ci-cache/verdaccio,       kind: proxy,    serves: [runners]}
+    - {name: buildkit,        host: ci-1, path: /srv/ci/data/buildkit,                 kind: buildkit, serves: [runners]}
+
+groups:
+  runners:                 # GitLab CI runner hosts: the same owners and the CI base images they never evict
+    hosts: [ci-1, ci-2]
+    owners:
+      - match: 'team-b|^cachesvc-minio'
+        owner: team-b
+      - match: 'android-app'
+        owner: team-a
+      - match: '^/srv/ci/data/ci-cache/'
+        owner: ci-shared
+      - kind: volume
+        match: '^(buildx_buildkit_|trivy-cache$)'
+        owner: ci-shared
+      - kind: buildcache
+        match: '.'
+        owner: ci-shared
+      - kind: image
+        match: '<untagged>'
+        owner: ci-shared
+      - kind: image
+        match: '^(node|golang|golangci/golangci-lint|rust|sonarsource/sonar-scanner-cli|postgres|redis|clickhouse/clickhouse-server|docker|alpine|registry|moby/buildkit|mcr\.microsoft\.com/playwright)[:/@]'
+        owner: ci-shared
+      - kind: volume
+        match: '^(billing-|staff-(bun|next|npm)-cache$)'
+        owner: acme/billing
+      - kind: volume
+        match: '^shop_'
+        owner: acme/shop
+      - kind: volume
+        match: '^trips-'
+        owner: acme/trips
+      - kind: volume
+        match: '^stack_db-data$'   # app_dev_db (postgres) on ci-1
+        owner: acme/erp
+    keep:
+      - image: 'node:*'
+      - image: 'golang:*'
+      - image: 'mcr.microsoft.com/playwright:*'
+      - image: 'postgres:*'
+      - image: 'docker:*'
+
+hosts:
+  ci-1:       # ci-1: / is sda (Docker data root), /srv/ci/data is sdb
+    mode: auto
+    guests:                # libvirt guest disk files on this host (the scan also discovers them from /etc/libvirt/qemu; this wins)
+      - {disk: /srv/ci/data/ci-2-disk.qcow2, host: ci-2}   # a RAW file despite the name
+    caches:
+      - name: registry-mirror
+        path: /srv/ci/data/ci-cache/registry-mirror
+        kind: proxy
+        owner: ci-shared
+      - name: go-proxy
+        path: /srv/ci/data/ci-cache/athens
+        kind: proxy
+        owner: ci-shared
+      - name: npm-proxy
+        path: /srv/ci/data/ci-cache/verdaccio
+        kind: proxy
+        owner: ci-shared
+      - name: buildkit                       # shared BuildKit, millions of snapshot files: walk it rarely
+        path: /srv/ci/data/buildkit
+        kind: build-cache
+        owner: ci-shared
+        every: 6h
+      - name: host-tmp
+        identity: job-cache   # the same cache on another host is grouped on the pool page
+        path: /srv/ci/data/ci-cache/host-tmp/*   # job caches bind-mounted at /tmp/<name>
+        kind: job-cache
+        clean: true                           # gradle, android-sdk, node: mtime does not mean "used", so the rest go whole and last (weight 4)
+        evict: gradle                         # gradle-home-*: evicted by unit (build cache entries, old dists, transforms, downloads last); every other match stays whole
+        evict_match: '^gradle-home-'
+        exclude: '^(ci-go-cache-|android-)'              # the Go cache is split below: build/ by file, mod/ never by file
+        every: 1h
+      - name: android                 # android-sdk / android-home: only read during builds, so mtime says nothing about use,
+        path: /srv/ci/data/ci-cache/host-tmp/android-*   # and android-home holds the debug keystore (a new one breaks APK upgrades). Measure only.
+        kind: job-cache
+        owner: ci-shared
+        every: 6h
+      - name: go-build
+        identity: go-build   # the same cache on another host is grouped on the pool page
+        path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/build
+        kind: job-cache
+        clean: true
+        evict: files                          # GOCACHE: Go refreshes an entry's mtime on use, so idle files go first
+        owner: ci-shared
+        every: 1h
+      - name: go-mod                          # GOMODCACHE: read-only files whose mtime never changes; only ever emptied whole (refills from athens)
+        identity: go-mod   # the same cache on another host is grouped on the pool page
+        path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/mod
+        kind: job-cache
+        clean: true
+        owner: ci-shared
+        every: 6h
+      - name: go-lint
+        identity: go-lint   # the same cache on another host is grouped on the pool page
+        path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/lint
+        kind: job-cache
+        clean: true
+        owner: ci-shared
+        every: 6h
+      - name: go-mod-aside                    # mod.bad-*: a broken module cache moved aside by hand
+        path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/mod.bad-*
+        kind: job-cache
+        clean: true
+        owner: ci-shared
+        every: 6h
+      - name: runner-home-cache
+        path: /home/gitlab-runner/.cache/*   # go-build, golangci-lint, app-ci-bun, ... (ProtectHome=read-only still allows reading)
+        kind: job-cache
+        clean: true
+        evict: files
+        evict_match: '^go-build$'
+        owner: ci-shared
+        every: 3h
+      - name: runner-builds
+        path: /home/gitlab-runner/builds/*   # job working dirs, one per runner token; recent writes are protected
+        kind: job-cache
+        clean: true
+        evict: checkouts                      # a unit is a git checkout (a directory with .git) anywhere under the token dir: <slot>/<namespace...>/<project>
+        owner: ci-shared
+        every: 1h
+      - name: kvm-guest-disk                 # listed so /srv/ci/data adds up; the keep rule below protects it
+        path: /srv/ci/data/ci-2*.qcow2
+        owner: kvm-guests
+        every: 6h
+      - name: kvm-swap
+        path: /swapfile-sda
+        owner: kvm-guests
+        every: 6h
+    disks:
+      - {mount: /, min_free: 20GiB}
+      - {mount: /srv/ci/data, min_free: 25GiB}
+    budgets:
+      - {owner: ci-shared, max: 80GiB}
+      - {owner: team-b, max: 30GiB}
+      - {owner: team-a, max: 20GiB}
+      - {owner: kvm-guests, max: 300GiB}
+      - {owner: '*', max: 15GiB}
+    walk_workers: 4
+    max_io_pressure: 20
+    walk_budget: 3m
+    keep:
+      - path: '/srv/ci/data/ci-2*'
+      - path: '/swapfile-sda'
+      - image: 'node:*'
+      - image: 'golang:*'
+      - image: 'mcr.microsoft.com/playwright:*'
+      - image: 'postgres:*'
+      - image: 'docker:*'
+      - image: 'registry:*'
+      - image: 'moby/buildkit:*'
+
+  ci-2:           # ci-2: KVM guest on ci-1, one 97G disk
+    mode: auto
+    caches:
+      - name: ci-cache
+        identity: job-cache   # the same cache on another host is grouped on the pool page
+        path: /var/lib/ci-cache/*     # android-sdk, gradle-home-*, node-cache: mtime does not mean "used", so the rest go whole and last
+        kind: job-cache
+        clean: true
+        evict: gradle                         # gradle-home-*: evicted by unit (build cache entries, old dists, transforms, downloads last); every other match stays whole
+        evict_match: '^gradle-home-'
+        exclude: '^(ci-go-cache-|android-)'      # the Go cache is split below: build/ by file, mod/ never by file
+        owner: ci-shared
+        every: 1h
+      - name: android                 # android-sdk / android-home: only read during builds, so mtime says nothing about use,
+        path: /var/lib/ci-cache/android-*   # and android-home holds the debug keystore (a new one breaks APK upgrades). Measure only.
+        kind: job-cache
+        owner: ci-shared
+        every: 6h
+      # go-build: shared from ci-1 via virtiofs; ci-1 manages it (no entry for it here)
+      - name: go-mod                  # GOMODCACHE: read-only files whose mtime never changes; only ever emptied whole (refills from athens)
+        identity: go-mod   # the same cache on another host is grouped on the pool page
+        path: /var/lib/ci-cache/ci-go-cache-*/mod
+        kind: job-cache
+        clean: true
+        owner: ci-shared
+        every: 6h
+      - name: team-b-ci
+        path: /var/lib/team-b-ci/*    # grew 6.4 GB -> 26 GB in ~10 days
+        kind: job-cache
+        clean: true
+        evict: children               # target/: idle build profiles go first. cache/ goes whole (it has its own index and GC)
+        evict_match: '^target$'
+        exclude: '^bin$'              # bin/ holds the cache tool binary: installed once, only read, measure only (below)
+        owner: team-b
+        every: 1h
+      - name: team-b-ci-bin
+        path: /var/lib/team-b-ci/bin
+        kind: job-cache
+        owner: team-b
+        every: 6h
+
+      - name: team-b-cargo-home
+        path: /var/lib/team-b-cargo-home/*   # registry/ and advisory-dbs/ are downloads; bin/ (cargo-installed tools) is measure only
+        kind: job-cache
+        clean: true
+        exclude: '^bin$'
+        owner: team-b
+        every: 1h
+      - name: team-b-cargo-bin
+        path: /var/lib/team-b-cargo-home/bin
+        kind: job-cache
+        owner: team-b
+        every: 6h
+      - name: runner-home-cache             # the guest's runner home is not readable by the login user; the silo user reads it
+        path: /home/gitlab-runner/.cache/*
+        kind: job-cache
+        clean: true
+        owner: ci-shared
+        every: 3h
+      - name: runner-builds
+        path: /home/gitlab-runner/builds/*
+        kind: job-cache
+        clean: true
+        evict: checkouts                      # a unit is a git checkout (a directory with .git) anywhere under the token dir: <slot>/<namespace...>/<project>
+        owner: ci-shared
+        every: 1h
+    disks:
+      - {mount: /, min_free: 12GiB}
+    budgets:
+      - {owner: team-b, max: 30GiB}
+      - {owner: ci-shared, max: 25GiB}
+      - {owner: '*', max: 15GiB}

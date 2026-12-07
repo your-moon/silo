@@ -1,0 +1,27 @@
+[Unit]
+Description=Silo pool server (dashboard and snapshot intake)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=silo
+EnvironmentFile=/etc/silo/serve.env
+ExecStart=/usr/local/bin/silo serve --config /etc/silo/silo.yaml --data /var/lib/silo/pool $SILO_SERVE_ARGS
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+Nice=10
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/silo
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

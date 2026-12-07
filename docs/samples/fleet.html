@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>Silo pool</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--warn:#b00020;--lnk:#1a55c8}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e6e6e6;--mut:#9a9a9a;--line:#333;--warn:#ff6b6b;--lnk:#8ab4ff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:1180px;margin:2rem auto;padding:0 1rem}
+a{color:var(--lnk)}
+h1{font-size:1.4rem}h3{font-size:1.05rem;margin-top:1.8rem;border-bottom:1px solid var(--line);padding-bottom:.2rem}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:.25rem .6rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap}.mut{color:var(--mut)}.warn{color:var(--warn)}
+form{margin:.8rem 0}input,select,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);padding:.15rem .4rem}
+</style></head><body>
+<h1>Silo pool</h1>
+<p class="mut">2 hosts, <span class="warn">1 with a critical alert</span>. Riskiest first. This page deletes nothing. </p>
+<form method="get" action="/"><label>Group <select name="group"><option value="">all</option><option value="ci">ci</option></select></label> <label>Host <input type="search" name="q" value="" placeholder="name contains"></label> <button type="submit">Filter</button></form>
+
+
+
+
+<table><tr><th>Host</th><th>Worst disk</th><th class="n">Free / keep</th><th class="n">Days to full</th><th>Alerts</th><th>Last cleanup</th><th>Version</th><th>Scan age</th><th>Flags</th></tr>
+<tr><td><a href="/hosts/ci-1">ci-1</a></td><td>/ 96% used</td><td class="n warn">18.6 GiB / 23.3 GiB</td><td class="n">-</td><td><span class="warn">1 crit</span>, 1 warn</td><td>5h ago, 6.0 GiB freed, 2 done, 0 failed</td><td>0.1.0</td><td>&lt;1m</td><td class="warn"></td></tr><tr><td><a href="/hosts/ci-2">ci-2</a></td><td>/ 40% used</td><td class="n">111.8 GiB / 10.0 GiB</td><td class="n">-</td><td>none</td><td>no eviction yet</td><td>0.1.0</td><td>&lt;1m</td><td class="warn"></td></tr></table>
+
+<h2 id="ci">CI speed</h2>
+<p class="mut">Job times come from each runner's own journal (no GitLab token); p50 and p90 are of the jobs that passed, over 7 days. Runners are compared only inside a pool (runners that accept the same jobs, fleet.yaml runner_pools); a runner in no pool is listed and never compared.</p>
+<table><tr><th>Host</th><th class="n">Jobs, 7 d</th><th class="n">Evictions, 7 d</th><th class="n">of which shared caches</th><th></th></tr>
+<tr><td>ci-1</td><td class="n">11</td><td class="n">0 (0 B)</td><td class="n">0 (0 B)</td><td></td></tr><tr><td>ci-2</td><td class="n">10</td><td class="n">0 (0 B)</td><td class="n">0 (0 B)</td><td></td></tr></table>
+<h3>Job times per project, by runner pool</h3>
+<table><tr><th>Project</th><th class="n">Jobs</th><th class="n">Failed</th><th>Runners</th><th></th></tr>
+<tr><td><a href="https://gitlab.example.com/projects/7">acme/android-app</a></td><td class="n">21</td><td class="n">0</td><td><span class="mut">pool shell</span><br>runner-ci-1 (ci-1): 10 jobs, p50 1 min 55 s, p90 2 min 0 s<br>runner-ci-2 (ci-2): 10 jobs, p50 8 s, p90 9 s<br><span class="mut">in no pool (not compared)</span><br>ci-1-docker (ci-1): 1 jobs, p50 6 min 40 s, p90 6 min 40 s</td><td class="warn">shell: slower on runner-ci-1 (ci-1): p50 1 min 55 s is 14.4x the p50 8 s on runner-ci-2 (ci-2)</td></tr></table>
+
+<h3>Warmth: where each project's caches are kept</h3>
+<p class="mut">Checkouts are the runner's git working copies, caches its per-project cache volumes. A project is flagged cold on a host only when a runner there would keep that kind of cache (shell runner: checkout, docker runner: cache volume), none is kept, and another host running a runner of the same pool keeps some. A directory on a shared mount counts as kept on every host that mounts it.</p>
+<table><tr><th>Project</th><th>ci-1</th><th>ci-2</th><th></th></tr>
+<tr><td><a href="https://gitlab.example.com/projects/7">acme/android-app</a></td><td>11 jobs, used 1h ago, checkout 2.0 GiB, cache 0 B</td><td>10 jobs, nothing kept</td><td class="warn">cold on ci-2 (checkout)</td></tr></table>
+
+<h3>The same cache on several hosts</h3>
+<table><tr><th>Cache</th><th>Kind</th><th class="n">Total</th><th>Per host</th></tr>
+<tr><td>go-build/build</td><td>job-cache</td><td class="n">28.0 GiB</td><td>ci-1 28.0 GiB, used 1h ago<br><span class="mut">ci-2 sees the same bytes through a shared mount (not counted again)</span></td></tr></table>
+<h3>Runner tokens</h3>
+<table><tr><th>Runner</th><th>Name</th><th>Host</th><th class="n">Jobs, 7 d</th><th>Last job</th></tr>
+<tr><td>r-ci-1</td><td>runner-ci-1</td><td>ci-1</td><td class="n">10</td><td>1h ago</td></tr><tr><td>r-db</td><td>ci-1-docker</td><td>ci-1</td><td class="n">1</td><td>1h ago</td></tr><tr><td>r-ci-2</td><td>runner-ci-2</td><td>ci-2</td><td class="n">10</td><td>1h ago</td></tr></table>
+<h3>Pre-warmed base images</h3>
+<table><tr><th>Host</th><th>Image</th><th>State</th><th>Last attempt</th></tr>
+<tr><td>ci-1</td><td>docker.io/library/golang:1.24</td><td>pulled in 41 s</td><td>10m ago</td></tr><tr><td>ci-2</td><td>node:22</td><td class="warn">pull failed: pull access denied</td><td>1h ago</td></tr></table>
+
+
+<h2 id="build-cache">Build cache</h2>
+<p class="mut">The pool server's remote build cache: a CI job's build tool stores task outputs here and the next job, on any runner, takes them instead of running the task. One row per protocol. Entries and size are what is on disk now; hits, misses and stores count since the server started. Entries are kept per project and the oldest used go first when the disk is short.</p>
+<table><tr><th>Protocol</th><th class="n">Entries</th><th class="n">Size</th><th class="n">Hits</th><th class="n">Misses</th><th class="n">Hit rate</th><th class="n">Stored</th><th class="n">Refused (too large)</th></tr>
+<tr><td>gradle</td><td class="n">2400</td><td class="n">5.0 GiB</td><td class="n">310</td><td class="n">95</td><td class="n">77%</td><td class="n">120</td><td class="n">0</td></tr></table>
+<h2 id="skipped">Skipped steps</h2>
+<p class="mut">Steps run through <code>silo memo</code> that were skipped because the same project had already passed them on exactly the same inputs. A miss is a lookup that found nothing, so the step ran. Minutes saved are the recorded run times of the skipped runs.</p>
+<table><tr><th>Project</th><th class="n">Hits</th><th class="n">Misses</th><th class="n">Minutes saved</th><th>Last hit</th></tr>
+<tr><td></td><td class="n">42</td><td class="n">9</td><td class="n">52.5</td><td>1h ago</td></tr><tr><td></td><td class="n">17</td><td class="n">11</td><td class="n">10.7</td><td>3h ago</td></tr></table>
+</body></html>

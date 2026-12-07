@@ -1,0 +1,177 @@
+# ci-1: GitLab CI runner host. / is sda (Docker data root), /srv/ci/data is sdb.
+caches:
+  - name: registry-mirror
+    path: /srv/ci/data/ci-cache/registry-mirror
+    kind: proxy
+    owner: ci-shared
+  - name: go-proxy
+    path: /srv/ci/data/ci-cache/athens
+    kind: proxy
+    owner: ci-shared
+  - name: npm-proxy
+    path: /srv/ci/data/ci-cache/verdaccio
+    kind: proxy
+    owner: ci-shared
+  - name: buildkit                       # shared BuildKit, millions of snapshot files: walk it rarely
+    path: /srv/ci/data/buildkit
+    kind: build-cache
+    owner: ci-shared
+    every: 6h
+  - name: host-tmp
+    identity: job-cache   # the same cache on another host is grouped on the pool page
+    path: /srv/ci/data/ci-cache/host-tmp/*   # job caches bind-mounted at /tmp/<name>
+    kind: job-cache
+    clean: true                           # gradle, android-sdk, node: mtime does not mean "used", so the rest go whole and last (weight 4)
+    evict: gradle                         # gradle-home-*: evicted by unit (build cache entries, old dists, transforms, downloads last); every other match stays whole
+    evict_match: '^gradle-home-'
+    exclude: '^(ci-go-cache-|android-)'              # the Go cache is split below: build/ by file, mod/ never by file
+    every: 1h
+  - name: android                 # android-sdk / android-home: only read during builds, so mtime says nothing about use,
+    path: /srv/ci/data/ci-cache/host-tmp/android-*   # and android-home holds the debug keystore (a new one breaks APK upgrades). Measure only.
+    kind: job-cache
+    owner: ci-shared
+    every: 6h
+  - name: go-build
+    identity: go-build   # the same cache on another host is grouped on the pool page
+    path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/build
+    kind: job-cache
+    clean: true
+    evict: files                          # GOCACHE: Go refreshes an entry's mtime on use, so idle files go first
+    owner: ci-shared
+    every: 1h
+  - name: go-mod                          # GOMODCACHE: read-only files whose mtime never changes; only ever emptied whole (refills from athens)
+    identity: go-mod   # the same cache on another host is grouped on the pool page
+    path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/mod
+    kind: job-cache
+    clean: true
+    owner: ci-shared
+    every: 6h
+  - name: go-lint
+    identity: go-lint   # the same cache on another host is grouped on the pool page
+    path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/lint
+    kind: job-cache
+    clean: true
+    owner: ci-shared
+    every: 6h
+  - name: go-mod-aside                    # mod.bad-*: a broken module cache moved aside by hand
+    path: /srv/ci/data/ci-cache/host-tmp/ci-go-cache-*/mod.bad-*
+    kind: job-cache
+    clean: true
+    owner: ci-shared
+    every: 6h
+  - name: runner-home-cache
+    path: /home/gitlab-runner/.cache/*   # go-build, golangci-lint, app-ci-bun, ... (ProtectHome=read-only still allows reading)
+    kind: job-cache
+    clean: true
+    evict: files
+    evict_match: '^go-build$'
+    owner: ci-shared
+    every: 3h
+  - name: runner-builds
+    path: /home/gitlab-runner/builds/*   # job working dirs, one per runner token; recent writes are protected
+    kind: job-cache
+    clean: true
+    evict: checkouts                      # a unit is a git checkout (a directory with .git) anywhere under the token dir: <slot>/<namespace...>/<project>
+    owner: ci-shared
+    every: 1h
+  - name: kvm-guest-disk                 # listed so /srv/ci/data adds up; the keep rule below protects it
+    path: /srv/ci/data/ci-2*.qcow2
+    owner: kvm-guests
+    every: 6h
+  - name: kvm-swap
+    path: /swapfile-sda
+    owner: kvm-guests
+    every: 6h
+
+# Free space each disk keeps (the cleanup acts only below it; the real headroom is max(min_free, 1.5 x the
+# largest 30-minute rise seen in the last 7 days)). The shared BuildKit keeps 20GB free on /srv/ci/data on its own.
+disks:
+  - {mount: /, min_free: 20GiB}
+  - {mount: /srv/ci/data, min_free: 25GiB}
+
+# Cost to refill, per idle byte: higher goes last. Defaults shown; any key may be left out.
+# weights: {checkout: 0.5, image: 1, proxy: 2, cache: 4, buildkit: 4}
+
+owners:
+  - match: 'team-b|^cachesvc-minio'
+    owner: team-b
+  - match: 'android-app'
+    owner: team-a
+  - match: '^/srv/ci/data/ci-cache/'
+    owner: ci-shared
+  - kind: volume
+    match: '^(buildx_buildkit_|trivy-cache$)'
+    owner: ci-shared
+  - kind: buildcache
+    match: '.'
+    owner: ci-shared
+  - kind: image
+    match: '<untagged>'
+    owner: ci-shared
+  - kind: image
+    match: '^(node|golang|golangci/golangci-lint|rust|sonarsource/sonar-scanner-cli|postgres|redis|clickhouse/clickhouse-server|docker|alpine|registry|moby/buildkit|mcr\.microsoft\.com/playwright)[:/@]'
+    owner: ci-shared
+  - kind: volume
+    match: '^(billing-|staff-(bun|next|npm)-cache$)'
+    owner: acme/billing
+  - kind: volume
+    match: '^shop_'
+    owner: acme/shop
+  - kind: volume
+    match: '^trips-'
+    owner: acme/trips
+  - kind: volume
+    match: '^stack_db-data$'   # app_dev_db (postgres) on ci-1
+    owner: acme/erp
+  # Images under registry.example.com/<group>/<project>/... need no rule:
+  # the owner is the project path. Add a line here only to merge several projects.
+
+budgets:
+  - {owner: ci-shared, max: 80GiB}
+  - {owner: team-b, max: 30GiB}
+  - {owner: team-a, max: 20GiB}
+  - {owner: kvm-guests, max: 300GiB}
+  - {owner: '*', max: 15GiB}
+
+# What `silo apply` may delete. Directories: only the children of caches marked `clean: true`
+# above (the directory itself stays). Docker volumes: runner cache volumes and anonymous volumes
+# only; any other named volume may hold data, so name it here as a regex to allow its removal.
+# buildx_buildkit_*_state is deliberately not listed (in-use builder state).
+apply:
+  volumes: []
+
+alerts:
+  warn_pct: 85
+  crit_pct: 95
+  days_full: 7
+  # webhook_url: https://...   # none by default; set it and run `silo alerts --notify`
+
+scan_interval: 15m
+
+# Walk limits (defaults shown): one walk at a time with walk_workers threads; a walk is skipped
+# (last size reused, marked stale) while /proc/pressure/io "full avg10" >= max_io_pressure, and
+# once walk_budget of wall time is spent in one scan. The first measurement is always walked.
+walk_workers: 4
+max_io_pressure: 20
+walk_budget: 3m
+
+# CI base images are pulled on every run: never propose them.
+keep:
+  - path: '/srv/ci/data/ci-2*'
+  - path: '/swapfile-sda'
+  - image: 'node:*'
+  - image: 'golang:*'
+  - image: 'mcr.microsoft.com/playwright:*'
+  - image: 'postgres:*'
+  - image: 'docker:*'
+  - image: 'registry:*'
+  - image: 'moby/buildkit:*'
+
+docker: true
+
+# The shared BuildKit (container ci-buildkitd) keeps its state in /srv/ci/data/buildkit,
+# measured above as a directory. To list its records as well, name the builder here
+# and say which mount holds it; this needs a buildx builder the scanning user can read:
+# buildx_builders: [ci]
+# builder_mounts:
+#   ci: /srv/ci/data

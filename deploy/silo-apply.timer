@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Silo cleanup every 5 minutes (it only reads free space and exits unless a disk is below its headroom) (pause: systemctl disable --now silo-apply.timer)
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30
+Persistent=false
+
+[Install]
+WantedBy=timers.target

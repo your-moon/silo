@@ -1,0 +1,621 @@
+// Package pool is the HTTP side of silo: it stores snapshots pushed by
+// hosts and renders the pool dashboard. Reads are open (bind it to the LAN);
+// writes need a bearer token.
+package pool
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/your-moon/silo/deploy"
+	"github.com/your-moon/silo/internal/alerts"
+	"github.com/your-moon/silo/internal/buildcache"
+	"github.com/your-moon/silo/internal/ci"
+	"github.com/your-moon/silo/internal/config"
+	"github.com/your-moon/silo/internal/fleet"
+	"github.com/your-moon/silo/internal/hosts"
+	"github.com/your-moon/silo/internal/insight"
+	"github.com/your-moon/silo/internal/jobs"
+	"github.com/your-moon/silo/internal/memo"
+	"github.com/your-moon/silo/internal/push"
+	"github.com/your-moon/silo/internal/ratelimit"
+	"github.com/your-moon/silo/internal/report"
+	"github.com/your-moon/silo/internal/scan"
+	"github.com/your-moon/silo/internal/state"
+	"github.com/your-moon/silo/internal/topo"
+	"github.com/your-moon/silo/internal/version"
+)
+
+const (
+	MaxBody       = 32 << 20
+	DefaultKeep   = state.DefaultRetention // thinned by state.Retain: all for 7 d, hourly to 14 d, daily to 90 d
+	PlanTarget    = 0                      // no hard cap on the pages: each disk's headroom decides
+	maxFutureSkew = 10 * time.Minute
+	// MaxJobsPerSnapshot is above a first read of 7 days on a busy runner (400 a day).
+	MaxJobsPerSnapshot = 50000
+)
+
+var reHost = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+func ValidHost(h string) bool { return reHost.MatchString(h) && !strings.Contains(h, "..") }
+
+type Server struct {
+	Data  string
+	Token string // the legacy shared push token; empty or NoLegacy: off
+	Cfg   *config.Config
+	Keep  time.Duration
+	Now   func() time.Time
+
+	Hosts           *hosts.Store        // DATA/hosts.json
+	NoLegacy        bool                // refuse the shared token even for hosts that have not joined
+	EnrollTokenFile string              // /etc/silo/enroll-token; empty or missing: joining is off
+	FleetPath       string              // /etc/silo/fleet.yaml; empty or missing: no central config
+	BinaryPath      string              // served at /download/silo; default this executable (linux/amd64 only)
+	Version         string              // this server's build, hosts on another one are flagged
+	Deploy          fs.FS               // installer and units; default the embedded ones
+	Alerts          *alerts.Dispatcher  // sends fleet.yaml alerts.routes webhooks; Serve runs it
+	Memo            *memo.Service       // DATA/memo, job tokens verified against fleet.yaml gitlab_url
+	BuildCache      *buildcache.Service // build_cache.dir of the serve config: remote build cache (Gradle); nil = off
+
+	store     sync.Mutex // one writer (save + compact) at a time
+	mu        sync.Mutex
+	psi       map[string]topo.Sample // each host's own I/O pressure as it last reported it with a config fetch
+	cache     map[string]*loadedEntry
+	jobCache  map[string]jobsEntry // each host's job record, re-read only when its file changed
+	gen       atomic.Uint64        // bumped by every push, join and invalidation: the fleet view is rebuilt after it
+	view      *fleetView
+	fleet     fleetState
+	joinFails ratelimit.Keyed // failed enroll-token checks per client address
+	binSum    binSum
+}
+
+func New(data, token string, cfg *config.Config) *Server {
+	s := &Server{Data: data, Token: token, Cfg: cfg, Keep: DefaultKeep, Now: time.Now, cache: map[string]*loadedEntry{}, psi: map[string]topo.Sample{},
+		Hosts: hosts.NewStore(filepath.Join(data, "hosts.json")), Version: version.Version, Deploy: deploy.FS,
+		joinFails: ratelimit.Keyed{N: JoinPerMinute, Window: time.Minute}}
+	s.Memo = memo.NewService(filepath.Join(data, "memo"), s.gitlabURL)
+	if cfg != nil && cfg.BuildCache != nil {
+		s.BuildCache = buildcache.NewService(cfg.BuildCache.Dir, cfg.BuildCacheMaxEntry(), s.Memo.V)
+	}
+	s.Alerts = alerts.NewDispatcher(data)
+	s.Alerts.Routes = s.routes
+	s.Alerts.Firing = s.firing
+	return s
+}
+
+// gitlabURL is gitlab_url of the current fleet.yaml (empty without one).
+func (s *Server) gitlabURL() string {
+	if fl, _ := s.Fleet(); fl != nil {
+		return fl.GitlabURL()
+	}
+	return ""
+}
+
+// routes are the alert routes of the current fleet.yaml (none without one).
+func (s *Server) routes() []alerts.Route {
+	if fl, _ := s.Fleet(); fl != nil {
+		return fl.Routes()
+	}
+	return nil
+}
+
+// firing is every alert that holds now, with its host's groups.
+func (s *Server) firing() []alerts.Firing {
+	fl, _ := s.Fleet()
+	hs, _ := s.all()
+	var out []alerts.Firing
+	for _, h := range hs {
+		var groups []string
+		if fl != nil {
+			groups = fl.GroupsOf(h.Name)
+		}
+		for _, a := range h.Alerts {
+			out = append(out, alerts.Firing{Alert: a, Groups: groups})
+		}
+	}
+	return out
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/snapshots", s.postSnapshot)
+	mux.HandleFunc("POST /api/v1/join", s.join)
+	mux.HandleFunc("GET /api/v1/config/{host}", s.getConfig)
+	mux.HandleFunc("GET /install.sh", s.installScript)
+	mux.HandleFunc("GET /deploy/{file}", s.deployFile)
+	mux.HandleFunc("GET /download/silo", s.download)
+	s.Memo.Register(mux)
+	if s.BuildCache != nil {
+		s.BuildCache.Register(mux)
+	}
+	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /hosts/{host}", s.hostPage)
+	mux.HandleFunc("GET /{$}", s.dashboard)
+	return mux
+}
+
+// Serve listens on every address and shuts down gracefully when ctx ends.
+func (s *Server) Serve(ctx context.Context, addrs []string) error {
+	go s.Alerts.Run(ctx, time.Minute)
+	go s.warm()
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+	}
+	var lns []net.Listener
+	for _, a := range addrs {
+		l, err := net.Listen("tcp", a)
+		if err != nil {
+			for _, x := range lns {
+				x.Close()
+			}
+			return err
+		}
+		lns = append(lns, l)
+	}
+	errc := make(chan error, len(lns))
+	for _, l := range lns {
+		go func() { errc <- srv.Serve(l) }()
+	}
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(sctx)
+	}
+}
+
+// warm reads every host once so the first page view after a start is not the one that pays for it.
+func (s *Server) warm() { s.all() }
+
+func tokenOK(want, header string) bool {
+	got, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || want == "" {
+		return false
+	}
+	a, b := sha256.Sum256([]byte(want)), sha256.Sum256([]byte(got))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+func (s *Server) postSnapshot(w http.ResponseWriter, r *http.Request) {
+	who, status, msg := s.whoIs(r.Header.Get("Authorization"))
+	if status != 0 {
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
+		http.Error(w, msg, status)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
+	var snap scan.Snapshot
+	if err := json.NewDecoder(r.Body).Decode(&snap); err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "too large") {
+			code = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, "bad snapshot: "+err.Error(), code)
+		return
+	}
+	if err := Validate(&snap, s.Now()); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	if status, msg := s.mayPushAs(who, snap.Host); status != 0 {
+		http.Error(w, msg, status)
+		return
+	}
+	if !who.legacy {
+		s.Hosts.Touch(who.host, s.Now())
+	}
+	// The server's clock, not the host's, says when this arrived: staleness and clock skew come from it.
+	// Whatever the agent put in these fields is discarded.
+	snap.ReceivedAt = s.Now().UTC()
+	snap.Replayed = r.Header.Get(push.ReplayHeader) != ""
+	st := state.Store{Dir: filepath.Join(s.Data, snap.Host)}
+	newJobs := cleanJobs(snap.Jobs, s.Now())
+	snap.Jobs = nil // the server's job record is the one copy; the stored snapshot stays small
+	s.store.Lock()
+	_, err := jobs.Store{Dir: st.Dir}.Add(newJobs, s.Now())
+	if err == nil {
+		err = st.Save(&snap)
+	}
+	var pruned int
+	if err == nil {
+		res := st.Compact(s.Now(), s.Keep)
+		pruned = res.Removed
+	}
+	s.store.Unlock()
+	if err != nil {
+		http.Error(w, "store failed", http.StatusInternalServerError)
+		return
+	}
+	s.invalidate(snap.Host)
+	s.Alerts.Kick()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]any{"stored": true, "host": snap.Host, "time": snap.Time, "pruned": pruned})
+}
+
+// cleanJobs drops job records that cannot be right: no id, a finish time in the future, a negative duration.
+func cleanJobs(in []jobs.Job, now time.Time) []jobs.Job {
+	var out []jobs.Job
+	for _, j := range in {
+		if j.ID > 0 && j.DurationS >= 0 && !j.Time.IsZero() && !j.Time.After(now.Add(maxFutureSkew)) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// Validate refuses what must never reach the store: an unknown schema, a host
+// name that is not a plain directory name, a missing or future time.
+func Validate(snap *scan.Snapshot, now time.Time) error {
+	if snap.SchemaVersion < 1 || snap.SchemaVersion > scan.SchemaVersion {
+		return fmt.Errorf("unsupported schema_version %d (this server reads 1..%d)", snap.SchemaVersion, scan.SchemaVersion)
+	}
+	if !ValidHost(snap.Host) {
+		return fmt.Errorf("invalid host name")
+	}
+	if len(snap.Jobs) > MaxJobsPerSnapshot {
+		return fmt.Errorf("too many jobs in one snapshot (%d, at most %d)", len(snap.Jobs), MaxJobsPerSnapshot)
+	}
+	if snap.Time.IsZero() || snap.Time.After(now.Add(maxFutureSkew)) {
+		return fmt.Errorf("invalid snapshot time")
+	}
+	return nil
+}
+
+func (s *Server) hostNames() []string {
+	entries, _ := os.ReadDir(s.Data)
+	var hs []string
+	for _, e := range entries {
+		if e.IsDir() && ValidHost(e.Name()) {
+			hs = append(hs, e.Name())
+		}
+	}
+	sort.Strings(hs)
+	return hs
+}
+
+// loadedEntry is one host's read store and when its directory was last checked for a newer snapshot.
+type loadedEntry struct {
+	l       *insight.Loaded
+	checked time.Time // wall clock
+}
+
+// recheck is how long a read store is trusted without listing its directory again. This server is the only
+// writer and calls invalidate on every push, so the check only catches files changed behind its back.
+const recheck = 30 * time.Second
+
+// invalidate forgets what was read of host (a snapshot arrived, or its token changed).
+func (s *Server) invalidate(host string) {
+	s.mu.Lock()
+	delete(s.cache, host)
+	s.mu.Unlock()
+	s.gen.Add(1)
+}
+
+// loaded returns the stored snapshots of one host, re-reading the store only when a newer snapshot arrived.
+func (s *Server) loaded(name string) (*insight.Loaded, error) {
+	if !ValidHost(name) {
+		return nil, os.ErrNotExist
+	}
+	st := state.Store{Dir: filepath.Join(s.Data, name)}
+	s.mu.Lock()
+	e := s.cache[name]
+	s.mu.Unlock()
+	if e != nil && time.Since(e.checked) < recheck {
+		return e.l, nil
+	}
+	newest := st.Newest()
+	if newest.IsZero() {
+		return nil, os.ErrNotExist
+	}
+	l := (*insight.Loaded)(nil)
+	if e != nil && e.l.Newest.Equal(newest) {
+		l = e.l
+	} else {
+		var err error
+		if l, err = insight.Read(st); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	s.cache[name] = &loadedEntry{l, time.Now()}
+	s.mu.Unlock()
+	return l, nil
+}
+
+// host returns the insight for one host.
+func (s *Server) host(name string) (*insight.Host, error) {
+	l, err := s.loaded(name)
+	if err != nil {
+		return nil, err
+	}
+	return l.HostWith(s.cfgFor(name), s.Now(), PlanTarget, s.growthFor(name)), nil
+}
+
+// fleetView is everything the fleet page and the alert rounds need, computed once per change: a push, a new
+// fleet.yaml, or ten seconds of the server's clock (ages and staleness move with it).
+type fleetView struct {
+	key     viewKey
+	hosts   []*insight.Host
+	missing []string
+	topo    topo.View
+	ci      []ci.HostData // each host's newest snapshot and recorded jobs, for the CI speed tables
+}
+
+type jobsEntry struct {
+	mod  time.Time
+	size int64
+	jobs []jobs.Job
+}
+
+// jobsOf is the server's record of one host's finished jobs (empty without one).
+func (s *Server) jobsOf(host string) []jobs.Job {
+	path := filepath.Join(s.Data, host, jobs.StoreFile)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	s.mu.Lock()
+	e, ok := s.jobCache[host]
+	s.mu.Unlock()
+	if ok && e.mod.Equal(fi.ModTime()) && e.size == fi.Size() {
+		return e.jobs
+	}
+	js, err := jobs.Store{Dir: filepath.Join(s.Data, host)}.Load()
+	if err != nil {
+		return nil
+	}
+	s.mu.Lock()
+	if s.jobCache == nil {
+		s.jobCache = map[string]jobsEntry{}
+	}
+	s.jobCache[host] = jobsEntry{fi.ModTime(), fi.Size(), js}
+	s.mu.Unlock()
+	return js
+}
+
+type viewKey struct {
+	gen    uint64
+	fl     *fleet.Fleet
+	ferr   string
+	bucket int64
+}
+
+func (s *Server) current() *fleetView {
+	fl, ferr := s.Fleet()
+	key := viewKey{s.gen.Load(), fl, ferr, s.Now().Unix() / 10}
+	s.mu.Lock()
+	v := s.view
+	s.mu.Unlock()
+	if v != nil && v.key == key {
+		return v
+	}
+	v = &fleetView{key: key}
+	in := s.hostsIn() // every host read once; a host with no readable snapshot is missing
+	have := map[string]bool{}
+	for _, h := range in {
+		have[h.Name] = true
+	}
+	links := topo.Join(in)
+	states := topo.GuestStates(in, s.Now())
+	for _, n := range s.hostNames() {
+		if !have[n] {
+			v.missing = append(v.missing, n)
+			continue
+		}
+		l, err := s.loaded(n)
+		if err != nil {
+			v.missing = append(v.missing, n)
+			continue
+		}
+		v.hosts = append(v.hosts, l.HostWith(s.cfgFor(n), s.Now(), PlanTarget, topo.Growths(n, links, states)))
+		v.ci = append(v.ci, ci.HostData{Name: n, Snap: l.Cur, Jobs: s.jobsOf(n)})
+	}
+	v.topo = s.topology(in)
+	s.mu.Lock()
+	s.view = v
+	s.mu.Unlock()
+	return v
+}
+
+func (s *Server) all() (hosts []*insight.Host, missing []string) {
+	v := s.current()
+	return v.hosts, v.missing
+}
+
+func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
+	hosts, missing := v.hosts, v.missing
+	var names []string
+	for _, h := range hosts {
+		names = append(names, h.Name)
+	}
+	fl, ferr := s.Fleet()
+	o := report.FleetOpts{Refresh: true, GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta(names), FleetNotice: ferr, Topo: &v.topo,
+		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: s.Memo.Store.AllStats(), BuildCache: s.buildCacheStats(), Query: r.URL.Query().Get("q"), Group: r.URL.Query().Get("group")}
+	if fl != nil {
+		o.Pools = fl.RunnerPools()
+		o.Groups = fl.GroupNames()
+		if m := fl.Members(o.Group); m != nil {
+			o.Members = map[string]bool{}
+			for _, h := range m {
+				o.Members[h] = true
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := report.Fleet(&buf, hosts, missing, s.Now(), o); err != nil {
+		http.Error(w, "render failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	buf.WriteTo(w)
+}
+
+// prewarmConfig is each host's configured pre-warm images (hosts without any are left out).
+func (s *Server) prewarmConfig(names []string) map[string][]string {
+	out := map[string][]string{}
+	for _, n := range names {
+		if imgs := s.cfgFor(n).Prewarm.Images; len(imgs) > 0 {
+			out[n] = imgs
+		}
+	}
+	return out
+}
+
+func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
+	h, err := s.host(r.PathValue("host"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	v := report.View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}
+	if err := report.HTML(w, v, h.Plan, h.Target, report.Opts{Insight: h, Links: true, GitLab: s.gitlabURL(), Refresh: true, ServerVersion: s.Version, Meta: s.meta([]string{h.Name}), Topo: s.topoPtr()}); err != nil {
+		http.Error(w, "render failed", http.StatusInternalServerError)
+	}
+}
+
+type HostSummary struct {
+	Host        string          `json:"host"`
+	Time        time.Time       `json:"time"`
+	AgeSecs     int64           `json:"scan_age_seconds"`
+	Partial     bool            `json:"partial"`
+	Disks       []DiskSummary   `json:"disks"`
+	Owners      []OwnerSummary  `json:"owners"`
+	Alerts      []AlertOut      `json:"alerts"`
+	LastCleanup *scan.LastApply `json:"last_cleanup"`
+	Agent       *scan.Agent     `json:"agent,omitempty"`
+	Auth        string          `json:"auth,omitempty"` // host-token | legacy-token | revoked
+	NewHost     bool            `json:"new_host,omitempty"`
+}
+
+type DiskSummary struct {
+	Mount         string   `json:"mount"`
+	UsedPct       float64  `json:"used_pct"`
+	Used          int64    `json:"used_bytes"`
+	Free          int64    `json:"free_bytes"`
+	Rate24h       *float64 `json:"bytes_per_day_24h"`
+	Rate7d        *float64 `json:"bytes_per_day_7d"`
+	DaysUntilFull *float64 `json:"days_until_full"`
+}
+
+type OwnerSummary struct {
+	Owner    string   `json:"owner"`
+	Total    int64    `json:"total_bytes"`
+	Max      *int64   `json:"budget_bytes"`
+	Over     int64    `json:"over_bytes"`
+	PerDay7d *float64 `json:"bytes_per_day_7d"`
+}
+
+type AlertOut struct {
+	Key     string `json:"key"`
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+func Summarize(h *insight.Host) HostSummary {
+	hs := HostSummary{Host: h.Name, Time: h.Snap.Time, AgeSecs: int64(h.Age.Seconds()), Partial: h.Snap.Partial,
+		Disks: []DiskSummary{}, Owners: []OwnerSummary{}, Alerts: []AlertOut{}, LastCleanup: h.Snap.LastApply, Agent: h.Snap.Agent}
+	for _, d := range h.Disks {
+		ds := DiskSummary{Mount: d.Disk.Mount, UsedPct: d.Disk.UsedPct(), Used: d.Disk.Used, Free: d.Disk.Free}
+		if d.F.Has24h {
+			v := d.F.Rate24h
+			ds.Rate24h = &v
+		}
+		if d.F.Has7d {
+			v := d.F.Rate7d
+			ds.Rate7d = &v
+		}
+		if d.F.HasDaysFull {
+			v := d.F.DaysFull
+			ds.DaysUntilFull = &v
+		}
+		hs.Disks = append(hs.Disks, ds)
+	}
+	for _, o := range h.Owners {
+		osum := OwnerSummary{Owner: o.Owner, Total: o.Total, Over: o.Over}
+		if o.HasMax {
+			v := o.Max
+			osum.Max = &v
+		}
+		if o.HasRate {
+			v := o.Rate7d
+			osum.PerDay7d = &v
+		}
+		hs.Owners = append(hs.Owners, osum)
+	}
+	for _, a := range h.Alerts {
+		hs.Alerts = append(hs.Alerts, AlertOut{a.Key, a.Level, a.Message})
+	}
+	return hs
+}
+
+func (s *Server) apiHosts(w http.ResponseWriter, r *http.Request) {
+	hosts, _ := s.all()
+	out := []HostSummary{}
+	var names []string
+	for _, h := range hosts {
+		names = append(names, h.Name)
+	}
+	meta := s.meta(names)
+	for _, h := range hosts {
+		hs := Summarize(h)
+		m := meta[h.Name]
+		switch {
+		case m.Revoked:
+			hs.Auth = "revoked"
+		case m.Legacy:
+			hs.Auth = "legacy-token"
+		case m.Joined:
+			hs.Auth = "host-token"
+		}
+		hs.NewHost = m.NewHost
+		out = append(out, hs)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	ages := map[string]int64{} // since the server received each host's newest snapshot
+	for _, n := range s.hostNames() {
+		if l, err := s.loaded(n); err == nil {
+			ages[n] = int64(s.Now().Sub(l.Cur.SeenAt()).Seconds())
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"ok": true, "version": s.Version, "last_scan_age_seconds": ages})
+}
+
+func (s *Server) buildCacheStats() []buildcache.ProtoStats {
+	if s.BuildCache == nil {
+		return nil
+	}
+	return s.BuildCache.Store.Stats()
+}

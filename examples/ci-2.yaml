@@ -1,0 +1,133 @@
+# ci-2: a KVM guest on ci-1 with one virtual disk (/dev/vda1).
+# /tmp is a 6 GB tmpfs whose CI caches are bind mounts of /var/lib/ci-cache.
+caches:
+  - name: ci-cache
+    identity: job-cache   # the same cache on another host is grouped on the pool page
+    path: /var/lib/ci-cache/*     # android-sdk, gradle-home-*, node-cache: mtime does not mean "used", so the rest go whole and last
+    kind: job-cache
+    clean: true
+    evict: gradle                         # gradle-home-*: evicted by unit (build cache entries, old dists, transforms, downloads last); every other match stays whole
+    evict_match: '^gradle-home-'
+    exclude: '^(ci-go-cache-|android-)'      # the Go cache is split below: build/ by file, mod/ never by file
+    owner: ci-shared
+    every: 1h
+  - name: android                 # android-sdk / android-home: only read during builds, so mtime says nothing about use,
+    path: /var/lib/ci-cache/android-*   # and android-home holds the debug keystore (a new one breaks APK upgrades). Measure only.
+    kind: job-cache
+    owner: ci-shared
+    every: 6h
+  # go-build: shared from ci-1 via virtiofs; ci-1 manages it (no entry for it here)
+  - name: go-mod                  # GOMODCACHE: read-only files whose mtime never changes; only ever emptied whole (refills from athens)
+    identity: go-mod   # the same cache on another host is grouped on the pool page
+    path: /var/lib/ci-cache/ci-go-cache-*/mod
+    kind: job-cache
+    clean: true
+    owner: ci-shared
+    every: 6h
+  - name: team-b-ci
+    path: /var/lib/team-b-ci/*    # grows quickly: measure it first
+    kind: job-cache
+    clean: true
+    evict: children               # target/: idle build profiles go first. cache/ goes whole (it has its own index and GC)
+    evict_match: '^target$'
+    exclude: '^bin$'              # bin/ holds the cache tool binary: installed once, only read, measure only (below)
+    owner: team-b
+    every: 1h
+  - name: team-b-ci-bin
+    path: /var/lib/team-b-ci/bin
+    kind: job-cache
+    owner: team-b
+    every: 6h
+
+  - name: team-b-cargo-home
+    path: /var/lib/team-b-cargo-home/*   # registry/ and advisory-dbs/ are downloads; bin/ (cargo-installed tools) is measure only
+    kind: job-cache
+    clean: true
+    exclude: '^bin$'
+    owner: team-b
+    every: 1h
+  - name: team-b-cargo-bin
+    path: /var/lib/team-b-cargo-home/bin
+    kind: job-cache
+    owner: team-b
+    every: 6h
+  - name: runner-home-cache             # the guest's runner home is not readable by the login user; the silo user reads it
+    path: /home/gitlab-runner/.cache/*
+    kind: job-cache
+    clean: true
+    owner: ci-shared
+    every: 3h
+  - name: runner-builds
+    path: /home/gitlab-runner/builds/*
+    kind: job-cache
+    clean: true
+    evict: checkouts                      # a unit is a git checkout (a directory with .git) anywhere under the token dir: <slot>/<namespace...>/<project>
+    owner: ci-shared
+    every: 1h
+
+# Free space the disk keeps; the cleanup acts only below max(min_free, 1.5 x the largest 30-minute rise in 7 days).
+disks:
+  - {mount: /, min_free: 12GiB}
+
+owners:
+  - match: 'team-b|^cachesvc-minio'
+    owner: team-b
+  - match: 'android-app'
+    owner: team-a
+  - match: '^/srv/ci/data/ci-cache/'
+    owner: ci-shared
+  - kind: volume
+    match: '^(buildx_buildkit_|trivy-cache$)'
+    owner: ci-shared
+  - kind: buildcache
+    match: '.'
+    owner: ci-shared
+  - kind: image
+    match: '<untagged>'
+    owner: ci-shared
+  - kind: image
+    match: '^(node|golang|golangci/golangci-lint|rust|sonarsource/sonar-scanner-cli|postgres|redis|clickhouse/clickhouse-server|docker|alpine|registry|moby/buildkit|mcr\.microsoft\.com/playwright)[:/@]'
+    owner: ci-shared
+  - kind: volume
+    match: '^(billing-|staff-(bun|next|npm)-cache$)'
+    owner: acme/billing
+  - kind: volume
+    match: '^shop_'
+    owner: acme/shop
+  - kind: volume
+    match: '^trips-'
+    owner: acme/trips
+  - kind: volume
+    match: '^stack_db-data$'   # app_dev_db (postgres) on ci-1
+    owner: acme/erp
+  # Images under registry.example.com/<group>/<project>/... need no rule:
+  # the owner is the project path. Add a line here only to merge several projects.
+
+budgets:
+  - {owner: team-b, max: 30GiB}
+  - {owner: ci-shared, max: 25GiB}
+  - {owner: '*', max: 15GiB}
+
+# What `silo apply` may delete. Directories: only the children of caches marked `clean: true`
+# above (the directory itself stays). Docker volumes: runner cache volumes and anonymous volumes
+# only; any other named volume may hold data, so name it here as a regex to allow its removal.
+# buildx_buildkit_*_state is deliberately not listed (in-use builder state).
+apply:
+  volumes: []
+
+alerts:
+  warn_pct: 85
+  crit_pct: 95
+  days_full: 7
+
+scan_interval: 15m
+
+keep:
+  - image: 'node:*'
+  - image: 'golang:*'
+  - image: 'mcr.microsoft.com/playwright:*'
+  - image: 'postgres:*'
+  - image: 'docker:*'
+
+# The silo system user is in the docker group (install.sh agent), so the Engine API socket works.
+docker: true

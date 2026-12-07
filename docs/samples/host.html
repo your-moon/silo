@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+
+<title>Disk report: ci-1</title>
+<style>
+:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--warn:#b00020;--bar:#2f6fed;--lnk:#1a55c8}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e6e6e6;--mut:#9a9a9a;--line:#333;--warn:#ff6b6b;--bar:#6c9bff;--lnk:#8ab4ff}}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:1040px;margin:2rem auto;padding:0 1rem}
+a{color:var(--lnk)}
+h1{font-size:1.4rem}h2{font-size:1.2rem;margin-top:3rem;border-bottom:2px solid var(--line);padding-bottom:.2rem}h3{font-size:1.05rem;margin-top:1.8rem;border-bottom:1px solid var(--line);padding-bottom:.2rem}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:.25rem .6rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
+td.n,th.n{text-align:right;white-space:nowrap}.mut{color:var(--mut)}.warn{color:var(--warn)}
+.bar{height:.6rem;background:var(--line);width:100%;max-width:420px}.bar i{display:block;height:100%;background:var(--bar)}.bar i.hot{background:var(--warn)}
+pre{overflow-x:auto;border:1px solid var(--line);padding:.6rem;font-size:.85rem}
+</style></head><body>
+<h1>Disk report: ci-1</h1>
+<p><a href="/">All hosts</a></p>
+
+<h2 id="ci-1">Scan <span class="mut">2026-12-05 12:00 UTC, &lt;1m ago</span></h2>
+<p class="mut">This page deletes nothing; cleanup runs on the host.  Only one scan so far, so growth columns are empty.</p>
+
+<p class="mut">Agent: silo 0.1.0, config server 3f2a9c0d41, mode auto.</p>
+
+
+
+<h3>Alerts</h3><table><tr><td class="warn">crit</td><td>/ is 96% used (18.6 GiB free), at or above 95%</td></tr><tr><td class="warn">warn</td><td>owner acme/android-app holds 33.1 GiB, 13.1 GiB over its budget of 20.0 GiB</td></tr></table>
+
+<h3>Cleanup</h3>
+<p>last check 11:57 (3m ago): a disk was below its reserve and cleanup ran: freed 6.0 GiB.</p>
+<p>Last eviction 5h ago: 6.0 GiB freed, 2 done, 0 skipped, 0 failed.</p>
+<ul><li>evict go-build (files idle 7d): 3.0 GiB</li><li>evict runner-builds/r-ci-1/1/acme/web: 2.0 GiB</li></ul>
+
+<h3>Disks</h3>
+<p><b>/</b> <span class="mut">(ext4)</span> 447.0 GiB of 465.7 GiB used, 18.6 GiB free, 96% 
+<br><span class="warn">18.6 GiB free; keeps &gt;= 23.3 GiB free (largest burst 7.5 GiB): below it, cleanup is running</span><br><span class="mut">evicted last 7 days: none</span>
+<br><span class="mut">growth not enough history over 24 h, not enough history over 7 d; days until full at the 7 d rate: none</span></p>
+<div class="bar"><i class="hot" style="width:96%"></i></div>
+<table><tr><th>Top items</th><th>Kind</th><th>Owner</th><th class="n">Size</th><th>Last used</th></tr>
+<tr><td>gradle-home-android</td><td>dir/job-cache</td><td>acme/android-app</td><td class="n">31.0 GiB</td><td>10h</td></tr><tr><td>go-build</td><td>dir/job-cache</td><td>ci-shared</td><td class="n">28.0 GiB</td><td>1h</td></tr><tr><td>runner-builds/r-ci-1</td><td>dir/job-cache</td><td>ci-shared</td><td class="n">9.0 GiB</td><td>2h</td></tr><tr><td>golang:1.24</td><td>image</td><td>ci-shared</td><td class="n">3.0 GiB</td><td>1h</td></tr><tr><td>runner-r1-project-7-concurrent-0-cache-ab12</td><td>volume</td><td><a href="https://gitlab.example.com/projects/7">acme/android-app</a></td><td class="n">2.1 GiB</td><td>9d</td></tr><tr><td>node:22</td><td>image</td><td>acme/web</td><td class="n">2.0 GiB</td><td>6d</td></tr><tr><td>&lt;none&gt;</td><td>image</td><td class="warn">unknown</td><td class="n">1.2 GiB</td><td>16d</td></tr></table>
+
+
+<h3>Owners against budget</h3>
+<table><tr><th>Owner</th><th class="n">Total</th><th class="n">Budget</th><th class="n">Growth, 7 d</th><th></th></tr>
+<tr><td>ci-shared</td><td class="n">40.0 GiB</td><td class="n">15.0 GiB (not enforced)</td><td class="n">not enough history</td><td>above budget by 25.0 GiB, budget (not enforced)</td></tr><tr><td><a href="https://gitlab.example.com/projects/7">acme/android-app</a></td><td class="n">33.1 GiB</td><td class="n">20.0 GiB</td><td class="n">not enough history</td><td class="warn">over by 13.1 GiB</td></tr><tr><td>acme/web</td><td class="n">2.0 GiB</td><td class="n">15.0 GiB (not enforced)</td><td class="n">not enough history</td><td></td></tr><tr><td>unknown</td><td class="n">1.2 GiB</td><td class="n">15.0 GiB (not enforced)</td><td class="n">not enough history</td><td></td></tr></table>
+
+<h3>Fastest growers</h3>
+<p class="mut">No growth to show yet: run the scan again later and the growers appear here.</p>
+
+<h3>Orphans</h3>
+<p class="mut">Dangling volumes, untagged images and build cache nothing reused.</p>
+<table><tr><th>Item</th><th>Kind</th><th>Owner</th><th class="n">Size</th><th>Age</th></tr>
+<tr><td>&lt;none&gt;</td><td>image</td><td>unknown</td><td class="n">1.2 GiB</td><td>16d</td></tr></table>
+
+<h3>Cleanup plan</h3>
+<p><b>/</b>: 96% used, keeps &gt;= 23.3 GiB free (largest burst 7.5 GiB)</p>
+
+<p>Free 10.5 GiB to get back above the headroom. Proposed: 11.1 GiB, projected 94% used. 
+<span class="mut">4 items (44.2 GiB) are protected: keep rules, in use, or recent.</span></p>
+<table><tr><th class="n">Reclaim</th><th>Item</th><th>Owner</th><th>Why this one</th><th>Cost to the next build</th></tr>
+<tr><td class="n">2.1 GiB</td><td>would evict runner-r1-project-7-concurrent-0-cache-ab12</td><td>acme/android-app</td><td>idle 9d, 2.1 GiB, owner over its enforced budget, costly to refill</td><td>next job of acme/android-app starts with a cold cache (2.1 GiB rebuilt)</td></tr><tr><td class="n">2.0 GiB</td><td>would evict node:22</td><td>acme/web</td><td>idle 6d, 2.0 GiB, cheap to refill</td><td>next job using node:22 pulls 2.0 GiB again</td></tr><tr><td class="n">3.0 GiB</td><td>would evict go-build (units idle &gt;= 7d)</td><td>ci-shared</td><td>units idle &gt;= 7d, 3.0 GiB, costly to refill</td><td>cold rebuild of go-build cache (3.0 GiB recompiled or re-downloaded)</td></tr><tr><td class="n">4.0 GiB</td><td>would evict go-build (units idle &gt;= 3d)</td><td>ci-shared</td><td>units idle &gt;= 3d, 4.0 GiB, costly to refill</td><td>cold rebuild of go-build cache (4.0 GiB recompiled or re-downloaded)</td></tr></table>
+<p class="mut">The cleanup does this by itself (every 5 minutes, only while the disk is below its reserve). On the host: <code>silo apply</code> shows it as a dry run, <code>sudo silo apply --yes</code> does it.</p>
+<p><b>acme/android-app</b> holds 31.0 GiB against a budget of 20.0 GiB: free 11.0 GiB; proposed 0 B of its own least recently used items.
+<span class="warn">Not reachable without touching protected items: 11.0 GiB short.</span></p>
+<table><tr><th class="n">Reclaim</th><th>Item</th><th>Why this one</th><th>Cost to the next build</th></tr>
+</table>
+<p class="mut">On the host: <code>silo apply --budgets</code> shows it as a dry run, <code>sudo silo apply --budgets --yes</code> does it.</p>
+
+</body></html>

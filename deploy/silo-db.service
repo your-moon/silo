@@ -1,0 +1,32 @@
+[Unit]
+Description=Silo warm database engine (Postgres on tmpfs for CI jobs)
+Documentation=https://github.com/your-moon/silo/tree/main/docs
+After=docker.service
+Requires=docker.service
+
+[Service]
+User=silo
+# docker: starts and talks to the engine container. The socket group (below) is who may lease.
+SupplementaryGroups=docker
+RuntimeDirectory=silo
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/bin/silo db serve --config /etc/silo/silo.yaml --state-dir /var/lib/silo/local --socket /run/silo/db.sock --socket-group docker
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+Nice=10
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/silo
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+# AF_UNIX: the Docker socket and the lease socket; AF_INET: Postgres on 127.0.0.1.
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target
