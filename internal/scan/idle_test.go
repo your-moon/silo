@@ -13,6 +13,27 @@ var idleNow = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
 func ago(d time.Duration) time.Time { return idleNow.Add(-d) }
 
+// allocated is the bytes the filesystem allocated for path and everything below it (st_blocks * 512).
+func allocated(t *testing.T, path string) int64 {
+	t.Helper()
+	var n int64
+	err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		var st syscall.Stat_t
+		if err := syscall.Lstat(p, &st); err != nil {
+			return err
+		}
+		n += int64(st.Blocks) * 512
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
 func TestBucketsCutoffsAreInclusiveAndCumulative(t *testing.T) {
 	h := time.Hour
 	units := []Unit{
@@ -209,13 +230,18 @@ func TestWalkGradleBucketsByUnitAndClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Sizes are allocated bytes, directories included: ext4 gives a directory a block, APFS none, so the
+	// expected totals are measured on this filesystem rather than assumed.
+	cacheEntry := allocated(t, filepath.Join(root, "caches/build-cache-1/e1"))
+	oldVersion := allocated(t, filepath.Join(root, "caches/8.9"))
+	modules := allocated(t, filepath.Join(root, "caches/modules-2"))
 	// 7 d bucket: build-cache entry (10 d) and caches/8.9 (20 d / 2 = 10 d); modules-2 is 10 d / 8 = 1.25 d
-	if got := BytesIdle(st.Idle, 168); got != 4096*18 {
-		t.Errorf("7d idle = %d, want the build cache entry + caches/8.9 only (18 blocks)", got)
+	if got, want := BytesIdle(st.Idle, 168), cacheEntry+oldVersion; got != want {
+		t.Errorf("7d idle = %d, want %d: the build cache entry + caches/8.9 only", got, want)
 	}
 	// 24h bucket adds modules-2 (1.25 d)
-	if got := BytesIdle(st.Idle, 24); got != 4096*43 {
-		t.Errorf("1d idle = %d, want 43 blocks (modules-2 joins at 1.25 d)", got)
+	if got, want := BytesIdle(st.Idle, 24), cacheEntry+oldVersion+modules; got != want {
+		t.Errorf("1d idle = %d, want %d: modules-2 joins at 1.25 d", got, want)
 	}
 	if BytesIdle(st.Idle, 720) != 0 {
 		t.Errorf("30d idle = %d, want 0: nothing is that stale once the class factor is applied", BytesIdle(st.Idle, 720))

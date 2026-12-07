@@ -230,6 +230,9 @@ func TestFleetPageRendersFiftyHostsUnder200ms(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds 50 stores")
 	}
+	if raceEnabled {
+		t.Skip("a timing budget: the race detector makes every step several times slower")
+	}
 	cfg := config.Default()
 	s := New(t.TempDir(), "s3cret", cfg)
 	s.Now = func() time.Time { return now }
