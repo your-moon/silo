@@ -360,3 +360,22 @@ func TestCollectDirsSetsTheFleetIdentity(t *testing.T) {
 		t.Fatalf("%v", ids)
 	}
 }
+
+// A glob entry names cache directories. A plain file or a symlink next to them (cargo's .crates.toml beside
+// registry/) is not one: apply can only empty a plain directory, so such a match made every run fail.
+func TestCollectDirsSkipsGlobMatchesThatAreNotDirectories(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "registry"), 0o755)
+	os.WriteFile(filepath.Join(root, "registry", "f"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, ".crates.toml"), []byte("x"), 0o644)
+	os.Symlink(filepath.Join(root, "registry"), filepath.Join(root, "link"))
+	cfg := &config.Config{Caches: []config.Cache{{Name: "cargo-home", Path: root + "/*", Kind: "job-cache", Clean: true}}}
+	snap := runDirs(t, cfg, nil, t0, 0)
+	var names []string
+	for _, it := range snap.Items {
+		names = append(names, it.Name)
+	}
+	if len(names) != 1 || names[0] != "cargo-home/registry" {
+		t.Fatalf("items %v, want only cargo-home/registry", names)
+	}
+}

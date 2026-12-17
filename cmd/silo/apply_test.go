@@ -172,6 +172,18 @@ func TestApplyWritesLastCheckOnEveryPath(t *testing.T) {
 			t.Fatalf("%+v", lc)
 		}
 	})
+	t.Run("evicted everything it may and still below its reserve", func(t *testing.T) {
+		// 5 GiB free, 10 GiB kept, 1 GiB evictable: the run acts, and the disk is still short, which is the
+		// state a person has to see (otherwise every run reads "evicted" while a cache with no clean: true fills /).
+		r := newRig(t, "auto", 5*gibBytes, func(r *applyRig) { r.items[0].Size = 1 << 30 })
+		if err := runApply(yes, r.env); err != nil {
+			t.Fatal(err)
+		}
+		lc := r.check()
+		if lc.Result != scan.CheckBelow || !strings.Contains(lc.Detail, "1 done") || !strings.Contains(lc.Detail, "short") || len(r.exec.dirs) != 1 {
+			t.Fatalf("%+v dirs %v\n%s", lc, r.exec.dirs, r.env.out)
+		}
+	})
 	t.Run("above its reserve again at the re-check", func(t *testing.T) {
 		r := newRig(t, "auto", 5*gibBytes)
 		r.env.rescan = func(context.Context, map[string]bool, []*scan.Snapshot) (*scan.Snapshot, error) {

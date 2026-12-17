@@ -265,7 +265,8 @@ func collectDirs(ctx context.Context, o Options, snap *Snapshot) []Item {
 	var jobs []job
 	for _, ch := range append(append([]config.Cache(nil), c.Caches...), c.ServiceCaches(snap.Host)...) {
 		matches := []string{ch.Path}
-		if strings.ContainsAny(ch.Path, "*?[") {
+		glob := strings.ContainsAny(ch.Path, "*?[")
+		if glob {
 			m, err := filepath.Glob(ch.Path)
 			if err != nil {
 				snap.Warns = append(snap.Warns, "glob "+ch.Path+": "+err.Error())
@@ -275,6 +276,11 @@ func collectDirs(ctx context.Context, o Options, snap *Snapshot) []Item {
 		}
 		for _, p := range matches {
 			if ch.Excludes(p) {
+				continue
+			}
+			// A glob names cache directories; a plain file or symlink beside them is not one, and apply could
+			// only fail on it ("not a plain directory"). A literal path may still name a file (a guest disk).
+			if fi, err := os.Lstat(p); glob && err == nil && !fi.IsDir() {
 				continue
 			}
 			if c := o.OnlyDirs; c != nil && !c[p] {

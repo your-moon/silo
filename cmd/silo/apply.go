@@ -292,6 +292,20 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 		record(scan.CheckError, detail, fresh.Disks, fhs)
 		return fmt.Errorf("%d actions failed", failed)
 	}
+	// The plan already knew it could not reach the reserve: the run did all it may, and the disk is still short.
+	// That is the state a person has to act on (an unmanaged cache, a missing clean: true), so it is "below", not
+	// "evicted", even though something was deleted.
+	var short []string
+	for _, d := range p.Disks {
+		if d.Need > 0 && !d.Reachable {
+			short = append(short, fmt.Sprintf("%s still %s short of its reserve", d.Disk.Mount, units.Human(d.Gap)))
+		}
+	}
+	if len(short) > 0 {
+		fmt.Fprintln(out, "BELOW after cleanup:", strings.Join(short, "; "), "- nothing else here may be evicted")
+		record(scan.CheckBelow, detail+"; "+strings.Join(short, "; "), fresh.Disks, fhs)
+		return nil
+	}
 	record(scan.CheckEvicted, detail, fresh.Disks, fhs)
 	return nil
 }

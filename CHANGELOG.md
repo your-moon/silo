@@ -6,6 +6,14 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still
+  below its reserve. Such a run is now `below` (the warning state on the host page), with the shortfall per disk
+  in the detail and the log, so a cache nobody listed as `clean: true` is seen before the disk fills.
+- A glob cache entry no longer turns a plain file or a symlink next to the cache directories into an item. Apply
+  can only empty a plain directory, so such a match (cargo's `.crates.toml` beside `registry/`) failed every run.
+
 ## [0.1.0] - Unreleased (the release day is set when the tag is pushed)
 
 First public release. Silo has run on a small fleet of self-hosted GitLab runner hosts before this release.
