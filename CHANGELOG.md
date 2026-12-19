@@ -23,6 +23,9 @@ All notable changes to this project are documented in this file. The format is b
   zero, and `evict: files` stops promptly when its context is cancelled.
 - `buildcache.Store.Stats` refreshes disk usage in the background after the first walk so dashboard requests do
   not stall on large build cache trees.
+- `silo db`: `Drop` now attempts `DROP DATABASE IF EXISTS ... WITH (FORCE)` before clearing `IS_TEMPLATE`,
+  preventing an infinite `EOF` sweep loop on Postgres 15+ when an interrupted drop leaves an invalid database
+  (where `ALTER DATABASE` terminates the backend with `FATAL: cannot alter invalid database`).
 - `deploy/silo-apply.service` uses `IOSchedulingClass=best-effort` (priority 6) instead of `idle` so cleanup does
   not starve under sustained CI I/O; `deploy/silo-serve.service` raises `MemoryMax` to 512M; `deploy/rollout.sh`
   also restarts `silo-db.service` when active.

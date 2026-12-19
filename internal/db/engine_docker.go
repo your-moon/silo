@@ -479,7 +479,17 @@ func (e *DockerEngine) Drop(ctx context.Context, name string) error {
 		return err
 	}
 	return e.run(ctx, func(c *pgConn) error {
-		c.Exec(`ALTER DATABASE "` + name + `" WITH IS_TEMPLATE false`) // a template cannot be dropped; a missing database is fine here
-		return c.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		// Drop directly first: an interrupted DROP leaves an "invalid" database in Postgres 15+ where
+		// ALTER DATABASE terminates the backend with FATAL ("cannot alter invalid database"), while
+		// DROP DATABASE succeeds directly. Only clear IS_TEMPLATE when Postgres says it is a template.
+		err := c.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		var pe *pgError
+		if errors.As(err, &pe) && strings.Contains(pe.Message, "template database") {
+			if aerr := c.Exec(`ALTER DATABASE "` + name + `" WITH IS_TEMPLATE false`); aerr != nil {
+				return aerr
+			}
+			return c.Exec(`DROP DATABASE IF EXISTS "` + name + `" WITH (FORCE)`)
+		}
+		return err
 	})
 }
