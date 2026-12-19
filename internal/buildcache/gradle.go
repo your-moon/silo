@@ -23,11 +23,14 @@ func NewService(dir string, maxEntry int64, v *memo.Verifier) *Service {
 	return &Service{Store: NewStore(dir, maxEntry), V: v}
 }
 
-// Register adds the protocol adapters. Gradle's HttpBuildCache is the only one so far.
+// Register adds the protocol adapters (Gradle HTTP build cache and Go GOCACHEPROG HTTP cache).
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /gradle/cache/{key}", s.gradleGet)
 	mux.HandleFunc("HEAD /gradle/cache/{key}", s.gradleGet)
 	mux.HandleFunc("PUT /gradle/cache/{key}", s.gradlePut)
+	mux.HandleFunc("GET /go/cache/{key}", s.goGet)
+	mux.HandleFunc("HEAD /go/cache/{key}", s.goGet)
+	mux.HandleFunc("PUT /go/cache/{key}", s.goPut)
 }
 
 // who is the namespace of the job whose token is the Basic-auth password (the user name is anything).

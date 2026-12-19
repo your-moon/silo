@@ -215,6 +215,18 @@ use the pool's remote build cache. See [build-cache.md](build-cache.md).
 | `--to DIR` | none | Directory that gets `<timestamp>/modules-2` generations and a `current` symlink. |
 | `--force` | off | Build even when no source home changed. |
 
+### `silo gocacheprog`
+
+Go 1.24+ `GOCACHEPROG` helper backed by the pool server's remote build cache (`/go/cache/<key>`). Stores an L1
+copy locally in `--dir` and fetches/uploads misses asynchronously against `--server` using `$CI_JOB_TOKEN` (fails
+open to local compilation if the server is unreachable). See [build-cache.md](build-cache.md).
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--dir DIR` | `$SILO_GO_CACHE_DIR`, else `$GOCACHE/silo-prog` or temp dir | Local L1 cache directory. |
+| `--server URL` | `$SILO_URL` | Pool server URL (empty: local L1 only). |
+| `--read-only` | `$SILO_GO_CACHE_READONLY` | Fetch remote hits without uploading new entries (for untrusted branches). |
+
 ## Other
 
 `silo version` prints the build version. `silo help` prints the usage.

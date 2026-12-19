@@ -45,6 +45,7 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
                  mode (from the config) observe: only logs "would evict"; paused: exits at once
   silo apply  --print-roots [--server URL --token-file FILE] [--config FILE]   the directories apply may write, one per line (install.sh puts them in the unit)
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
+  silo gocacheprog [--dir DIR] [--server URL] [--read-only]                                   # Go 1.24+ GOCACHEPROG remote build cache
   silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--server URL] -- CMD ARGS...
                  in a CI job: skips CMD when this project already passed it on exactly these inputs; any doubt runs CMD
   silo db serve   [--socket PATH] [--socket-group GROUP] [--config FILE] [--state-dir DIR] [--sweep-every 1m] [--no-bridge]
@@ -88,6 +89,8 @@ func main() {
 		err = cmdDB(os.Args[2:])
 	case "gradle":
 		err = cmdGradle(os.Args[2:])
+	case "gocacheprog":
+		err = cmdGoCacheProg(os.Args[2:])
 	case "join":
 		err = cmdJoin(os.Args[2:])
 	case "hosts":

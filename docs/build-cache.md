@@ -68,6 +68,28 @@ laptop build is unchanged.
 This is the job Gradle's own build cache node, Develocity, bazel-remote and sccache do too. Silo's store is smaller
 and tied to GitLab job tokens; see the [README](../README.md#related-projects) for when to use those instead.
 
+### Go (`GOCACHEPROG`)
+
+Go 1.24+ supports an external build cache helper via `GOCACHEPROG`. Silo implements it on the same content-addressed
+store under `/go/cache/<key>` (authenticated with `JOB-TOKEN`, isolated per project `p<id>`, sharded across `00..ff`
+hex buckets):
+
+```sh
+GOCACHEPROG="silo gocacheprog" go test ./...
+```
+
+Inside a Go container on a shell runner, mount the static binary and pass `SILO_URL` and `CI_JOB_TOKEN`:
+
+```sh
+docker run --rm -v /usr/local/bin/silo:/usr/local/bin/silo:ro \
+  -e SILO_URL -e CI_JOB_TOKEN -e GOCACHEPROG="/usr/local/bin/silo gocacheprog" \
+  golang:1.25 go test ./...
+```
+
+Local hits stay on disk (sub-millisecond); misses pull from the pool server so runners share one Go build and test
+cache without NFS/virtiofs. Set `--read-only` (or `SILO_GO_CACHE_READONLY=1`) on untrusted merge-request branches so
+they read the warm cache without pushing entries. All remote failures fail open to local compilation.
+
 ## Read-only dependency cache
 
 `silo gradle seed-ro --from 'GLOB' --to DIR` builds `DIR/<timestamp>/modules-2` as the union of the matching homes'

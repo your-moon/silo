@@ -6,6 +6,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `silo gocacheprog`: Go 1.24+ `GOCACHEPROG` helper and `/go/cache/{key}` HTTP build cache protocol on the pool
+  server, letting Go runners share one content-addressed, project-isolated build and test cache over HTTP without
+  shared filesystems (`--read-only` / `SILO_GO_CACHE_READONLY=1` supported for untrusted branches).
+
 ### Fixed
 
 - `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still
