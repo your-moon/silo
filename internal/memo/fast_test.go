@@ -261,3 +261,25 @@ func TestKeyFromCIProjectDirEqualsKeyFromGit(t *testing.T) {
 		t.Error("the key must not depend on how the top was found")
 	}
 }
+
+func TestLookupRefusesWhenGitLabUnconfiguredOrTokenRefused(t *testing.T) {
+	e := newEnv(t, map[string]fakeJob{"tA": jobA})
+	if code, _ := e.do(t, "POST", k1, "tA", rec()); code != 201 {
+		t.Fatalf("seed: %d", code)
+	}
+	// Trigger a refusal for a bad token, wait for background verification to record it.
+	_, _ = e.doClaim(t, k1, "bad-tok", "10")
+	e.svc.V.Wait()
+	if !e.svc.V.IsRefused("bad-tok") {
+		t.Fatal("bad-tok should be remembered as refused")
+	}
+	// A second lookup with the refused token must miss immediately, never returning the record.
+	if code, _ := e.doClaim(t, k1, "bad-tok", "10"); code != 404 {
+		t.Fatalf("refused token with claim returned %d, want 404", code)
+	}
+	// When gitlab_url is unconfigured, reads must miss even with a project claim header.
+	e.svc.V.URL = func() string { return "" }
+	if code, _ := e.doClaim(t, k1, "any-tok", "10"); code != 404 {
+		t.Fatalf("unconfigured gitlab_url with claim returned %d, want 404", code)
+	}
+}

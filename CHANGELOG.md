@@ -9,10 +9,23 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still
-  below its reserve. Such a run is now `below` (the warning state on the host page), with the shortfall per disk
-  in the detail and the log, so a cache nobody listed as `clean: true` is seen before the disk fills.
+  below its reserve, or when `--max-delete` / sandbox / re-check skips left a disk short. Such a run is now
+  `below` (the warning state on the host page) and raises an `apply-below` alert (with `apply-error` for
+  failed checks), so an unmanaged cache or capped cleanup is surfaced before the disk fills.
 - A glob cache entry no longer turns a plain file or a symlink next to the cache directories into an item. Apply
-  can only empty a plain directory, so such a match (cargo's `.crates.toml` beside `registry/`) failed every run.
+  can only empty a plain directory, so such a match (cargo's `.crates.toml` or `.global-cache` beside `registry/`)
+  failed every run.
+- The pool server no longer treats its own `DATA/memo` (or nested build cache) directory as a host with "no
+  readable scan", and refuses snapshots claiming the reserved host name `memo`.
+- `silo memo` lookups with a `Silo-Project-Id` header now miss immediately when `gitlab_url` is unset or the
+  token is already in the refused cache, instead of returning cached records before verification.
+- `evict: children` now respects `--protect-recent` for direct-child symlinks instead of treating their age as
+  zero, and `evict: files` stops promptly when its context is cancelled.
+- `buildcache.Store.Stats` refreshes disk usage in the background after the first walk so dashboard requests do
+  not stall on large build cache trees.
+- `deploy/silo-apply.service` uses `IOSchedulingClass=best-effort` (priority 6) instead of `idle` so cleanup does
+  not starve under sustained CI I/O; `deploy/silo-serve.service` raises `MemoryMax` to 512M; `deploy/rollout.sh`
+  also restarts `silo-db.service` when active.
 
 ## [0.1.0] - Unreleased (the release day is set when the tag is pushed)
 

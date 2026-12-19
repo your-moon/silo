@@ -73,6 +73,25 @@ func Compute(in Input) []Alert {
 	if la := in.Snap.LastApply; la != nil && la.Failed > 0 && in.Now.Sub(la.Time) < 24*time.Hour {
 		add("apply-failed", Warn, fmt.Sprintf("last cleanup (%s ago) had %d failed actions out of %d; see the Last cleanup list", in.Now.Sub(la.Time).Round(time.Minute), la.Failed, la.Done+la.Failed))
 	}
+	if lc := in.Snap.LastCheck; lc != nil {
+		switch lc.Result {
+		case scan.CheckBelow:
+			msg := "a disk is below its reserve and nothing else may be evicted"
+			if lc.Detail != "" {
+				msg = "below reserve after cleanup: " + lc.Detail
+			}
+			add("apply-below", Warn, msg)
+		case scan.CheckError:
+			covered := in.Snap.LastApply != nil && in.Snap.LastApply.Failed > 0 && !lc.Time.After(in.Snap.LastApply.Time)
+			if !covered {
+				msg := "last cleanup check failed"
+				if lc.Detail != "" {
+					msg += ": " + lc.Detail
+				}
+				add("apply-error", Warn, msg)
+			}
+		}
+	}
 	if a := in.Snap.Agent; a != nil {
 		switch {
 		case a.ConfigError != "":

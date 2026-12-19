@@ -11,7 +11,8 @@ SupplementaryGroups=docker
 EnvironmentFile=-/etc/silo/apply.env
 ExecStart=/usr/local/bin/silo apply --config /etc/silo/silo.yaml --state-dir /var/lib/silo/local --yes $SILO_APPLY_ARGS
 Nice=19
-IOSchedulingClass=idle
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
 TimeoutStartSec=20min
 MemoryMax=1G
 # Deletes inside cache dirs owned by the runner user. The sandbox is the last safety net: with

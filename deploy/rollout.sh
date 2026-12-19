@@ -67,6 +67,10 @@ if systemctl cat silo-serve.service >/dev/null 2>&1; then
   systemctl restart silo-serve.service </dev/null
   echo "restarted silo-serve"
 fi
+if systemctl is-active --quiet silo-db.service 2>/dev/null; then
+  systemctl restart silo-db.service </dev/null
+  echo "restarted silo-db"
+fi
 systemctl start silo-scan.service </dev/null
 echo "scan done"
 EOF

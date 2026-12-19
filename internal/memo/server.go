@@ -133,6 +133,20 @@ func (v *Verifier) sum(base, token string) [32]byte {
 	return sha256.Sum256([]byte(base + "\x00" + token))
 }
 
+// Configured reports whether gitlab_url is set. Without it, reads miss and writes are refused.
+func (v *Verifier) Configured() bool {
+	return strings.TrimRight(v.URL(), "/") != ""
+}
+
+// IsRefused reports whether token was recently refused by GitLab.
+func (v *Verifier) IsRefused(token string) bool {
+	base := strings.TrimRight(v.URL(), "/")
+	if token == "" || base == "" {
+		return false
+	}
+	return v.isRefused(v.sum(base, token))
+}
+
 // Cached returns the project of a token that was verified within TokenTTL, without asking anyone.
 func (v *Verifier) Cached(token string) (Project, bool) {
 	base := strings.TrimRight(v.URL(), "/")
@@ -362,6 +376,10 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 		s.Store.SetLabel(p.Ident(), p.Label)
 		rec, ok := s.Store.Get(p.Ident(), key)
 		s.answer(w, rec, ok)
+		return
+	}
+	if !s.V.Configured() || s.V.IsRefused(token) {
+		http.Error(w, "miss", http.StatusNotFound)
 		return
 	}
 	ident := Project{ID: claimed}.Ident()

@@ -44,10 +44,11 @@ type Store struct {
 	MaxEntry int64
 	Now      func() time.Time
 
-	mu    sync.Mutex
-	stats map[string]*counters
-	use   map[string]usage // by protocol, from the last walk
-	usedA time.Time
+	mu      sync.Mutex
+	stats   map[string]*counters
+	use     map[string]usage // by protocol, from the last walk
+	usedA   time.Time
+	walking bool
 }
 
 type usage struct{ entries, bytes int64 }
@@ -183,14 +184,26 @@ func (p ProtoStats) HitRate() float64 {
 
 const usageEvery = 30 * time.Second
 
-// Stats lists every protocol seen since start or found on disk. The disk walk is repeated at most every 30 s.
+// Stats lists every protocol seen since start or found on disk. The first call walks the store synchronously
+// so an initial page load shows real totals; later refreshes run in the background at most every 30 s so
+// dashboard requests never stall on a large cache tree.
 func (s *Store) Stats() []ProtoStats {
 	s.mu.Lock()
-	if s.use == nil || s.Now().Sub(s.usedA) >= usageEvery {
+	if s.use == nil {
 		s.mu.Unlock()
 		u := s.walk()
 		s.mu.Lock()
-		s.use, s.usedA = u, s.Now()
+		if s.use == nil {
+			s.use, s.usedA = u, s.Now()
+		}
+	} else if !s.walking && s.Now().Sub(s.usedA) >= usageEvery {
+		s.walking = true
+		go func() {
+			u := s.walk()
+			s.mu.Lock()
+			s.use, s.usedA, s.walking = u, s.Now(), false
+			s.mu.Unlock()
+		}()
 	}
 	names := map[string]bool{}
 	for k := range s.stats {

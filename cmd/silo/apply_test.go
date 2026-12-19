@@ -210,6 +210,7 @@ func TestApplyWritesLastCheckOnEveryPath(t *testing.T) {
 }
 
 // The cap is a maximum on the planned reclaim of the run: the 20 GiB item does not fit under 10 GiB.
+// Because nothing was freed and the disk is still below its reserve, last-check records "below", not "evicted".
 func TestApplySkipsAnItemOverMaxDelete(t *testing.T) {
 	r := newRig(t, "auto", 5*gibBytes)
 	if err := runApply(applyOpts{yes: true, recent: 2 * time.Hour, maxDelete: 10 * gibBytes}, r.env); err != nil {
@@ -217,5 +218,8 @@ func TestApplySkipsAnItemOverMaxDelete(t *testing.T) {
 	}
 	if len(r.exec.dirs) != 0 || !strings.Contains(r.env.out.(*bytes.Buffer).String(), "over --max-delete") {
 		t.Fatalf("dirs %v\n%s", r.exec.dirs, r.env.out)
+	}
+	if lc := r.check(); lc.Result != scan.CheckBelow || !strings.Contains(lc.Detail, "short") {
+		t.Fatalf("capped run still below reserve must record below: %+v", lc)
 	}
 }

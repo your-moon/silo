@@ -275,7 +275,7 @@ func Validate(snap *scan.Snapshot, now time.Time) error {
 	if snap.SchemaVersion < 1 || snap.SchemaVersion > scan.SchemaVersion {
 		return fmt.Errorf("unsupported schema_version %d (this server reads 1..%d)", snap.SchemaVersion, scan.SchemaVersion)
 	}
-	if !ValidHost(snap.Host) {
+	if !ValidHost(snap.Host) || snap.Host == "memo" {
 		return fmt.Errorf("invalid host name")
 	}
 	if len(snap.Jobs) > MaxJobsPerSnapshot {
@@ -287,11 +287,22 @@ func Validate(snap *scan.Snapshot, now time.Time) error {
 	return nil
 }
 
+func (s *Server) isReservedDir(name string) bool {
+	if name == "memo" {
+		return true
+	}
+	if s.BuildCache != nil && filepath.Clean(filepath.Dir(s.BuildCache.Store.Dir)) == filepath.Clean(s.Data) &&
+		filepath.Base(s.BuildCache.Store.Dir) == name {
+		return true
+	}
+	return false
+}
+
 func (s *Server) hostNames() []string {
 	entries, _ := os.ReadDir(s.Data)
 	var hs []string
 	for _, e := range entries {
-		if e.IsDir() && ValidHost(e.Name()) {
+		if e.IsDir() && ValidHost(e.Name()) && !s.isReservedDir(e.Name()) {
 			hs = append(hs, e.Name())
 		}
 	}

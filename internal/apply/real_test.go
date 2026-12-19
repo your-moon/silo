@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -421,5 +422,36 @@ func TestEvictChildrenNeverFollowsAChildSwappedForASymlink(t *testing.T) {
 	}
 	if !exists(filepath.Join(outside, "keep")) {
 		t.Fatal("followed the swapped child out of the cache")
+	}
+}
+
+func TestEvictChildrenProtectsFreshSymlinkAndFilesRespectsCtx(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "cache")
+	outside := filepath.Join(t.TempDir(), "outside")
+	write(t, filepath.Join(outside, "f"), 10)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "fresh-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	// Cutoff is 2h ago; a just-created symlink must survive protect-recent.
+	if err := evictDir(root, "children", time.Now().Add(-2*time.Hour), time.Now(), noMounts); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(link) {
+		t.Fatal("fresh symlink was deleted despite protect-recent cutoff")
+	}
+	// Cancelled context stops evictFiles immediately.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	write(t, filepath.Join(root, "old/a"), 10)
+	age(t, filepath.Join(root, "old/a"), 40*24*time.Hour)
+	if err := evictDirCtx(ctx, root, "files", evictNow.Add(-time.Hour), evictNow, noMounts); err == nil {
+		t.Fatal("expected context.Canceled error")
+	}
+	if !exists(filepath.Join(root, "old/a")) {
+		t.Fatal("file deleted despite cancelled context")
 	}
 }

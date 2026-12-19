@@ -166,11 +166,15 @@ func mountsUnder(path string) ([]string, error) {
 // never crosses onto another filesystem. mode checkouts: each git checkout (a directory holding .git, found
 // at any depth and not looked into) whose newest mtime inside is at or before cutoff goes; namespace directories that
 // leaves empty are removed, never the directories directly under path (a runner's slots) nor path itself.
-func (Real) EvictDir(_ context.Context, path, mode string, cutoff time.Time) error {
-	return evictDir(path, mode, cutoff, time.Now(), mountsUnder)
+func (Real) EvictDir(ctx context.Context, path, mode string, cutoff time.Time) error {
+	return evictDirCtx(ctx, path, mode, cutoff, time.Now(), mountsUnder)
 }
 
 func evictDir(path, mode string, cutoff, now time.Time, mounts func(string) ([]string, error)) error {
+	return evictDirCtx(context.Background(), path, mode, cutoff, now, mounts)
+}
+
+func evictDirCtx(ctx context.Context, path, mode string, cutoff, now time.Time, mounts func(string) ([]string, error)) error {
 	root, fi, err := openPlainDir(path)
 	if err != nil {
 		return err
@@ -192,7 +196,7 @@ func evictDir(path, mode string, cutoff, now time.Time, mounts func(string) ([]s
 	case "children":
 		return evictChildren(root, cutoff, dev)
 	case "files":
-		return evictFiles(root, cutoff, dev)
+		return evictFiles(ctx, root, cutoff, dev)
 	case "checkouts":
 		return evictCheckouts(root, path, cutoff, dev)
 	case "gradle":
@@ -214,7 +218,7 @@ func newestInside(root *os.Root, child string, dev uint64) (time.Time, error) {
 	if fi, err := root.Lstat(child); err != nil {
 		return newest, err
 	} else if fi.Mode()&os.ModeSymlink != 0 {
-		return newest, nil
+		return scan.UsedAt(fi), nil
 	}
 	err := fs.WalkDir(root.FS(), child, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -257,10 +261,15 @@ func evictChildren(root *os.Root, cutoff time.Time, dev uint64) error {
 	return errors.Join(errs...)
 }
 
-func evictFiles(root *os.Root, cutoff time.Time, dev uint64) error {
+func evictFiles(ctx context.Context, root *os.Root, cutoff time.Time, dev uint64) error {
 	var errs []error
 	parents := map[string]bool{}
 	err := fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if ctx != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+		}
 		if err != nil {
 			errs = append(errs, err)
 			return nil

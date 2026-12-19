@@ -205,3 +205,23 @@ func TestTokenOKTable(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoDirIsNotListedAsHost(t *testing.T) {
+	srv, ts := newServer(t)
+	if err := os.MkdirAll(filepath.Join(srv.Data, "memo", "p1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", 5*time.Minute, nil))
+	code, body := get(t, ts, "/")
+	if code != 200 {
+		t.Fatalf("dashboard %d", code)
+	}
+	if strings.Contains(body, "host memo") {
+		t.Fatalf("internal memo directory was listed as a host:\n%s", body)
+	}
+	resp := post(t, ts, "Bearer s3cret", snapJSON("memo", time.Minute, nil))
+	resp.Body.Close()
+	if resp.StatusCode != 422 {
+		t.Fatalf("reserved host name 'memo' accepted: %d", resp.StatusCode)
+	}
+}

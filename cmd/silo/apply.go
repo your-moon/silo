@@ -292,13 +292,35 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 		record(scan.CheckError, detail, fresh.Disks, fhs)
 		return fmt.Errorf("%d actions failed", failed)
 	}
-	// The plan already knew it could not reach the reserve: the run did all it may, and the disk is still short.
-	// That is the state a person has to act on (an unmanaged cache, a missing clean: true), so it is "below", not
-	// "evicted", even though something was deleted.
+	// Check whether any disk stayed below its reserve after the run: either the plan already knew it could not
+	// reach the reserve, or caps (--max-delete), sandbox blocks, or re-check skips left it short. That is the
+	// state a person has to act on (an unmanaged cache, a missing clean: true), so it is "below", not "evicted".
+	freedByMount := map[string]int64{}
+	for i, r := range res {
+		if r.Outcome == "done" && i < len(actions) {
+			freedByMount[actions[i].Item.Mount] += actions[i].Item.Size
+		}
+	}
+	freshDisk := map[string]scan.Disk{}
+	for _, d := range fresh.Disks {
+		freshDisk[d.Mount] = d
+	}
 	var short []string
 	for _, d := range p.Disks {
-		if d.Need > 0 && !d.Reachable {
+		if d.Need <= 0 {
+			continue
+		}
+		if !d.Reachable {
 			short = append(short, fmt.Sprintf("%s still %s short of its reserve", d.Disk.Mount, units.Human(d.Gap)))
+			continue
+		}
+		fd, ok := freshDisk[d.Disk.Mount]
+		if !ok {
+			fd = d.Disk
+		}
+		keep := fhs[d.Disk.Mount].Keep
+		if estFree := fd.Free + freedByMount[d.Disk.Mount]; estFree < keep {
+			short = append(short, fmt.Sprintf("%s still %s short of its reserve", d.Disk.Mount, units.Human(keep-estFree)))
 		}
 	}
 	if len(short) > 0 {

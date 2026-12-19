@@ -188,3 +188,22 @@ func TestConfigWideningRaisesOneWarningPerIgnoredKey(t *testing.T) {
 		}
 	}
 }
+
+func TestLastCheckBelowAndErrorRaiseAlerts(t *testing.T) {
+	i := in(50)
+	i.Snap.LastCheck = &scan.LastCheck{Time: now.Add(-5 * time.Minute), Result: scan.CheckBelow, Detail: "/ still 4.0 GiB short of its reserve"}
+	if got := keys(Compute(i)); got["h/apply-below"] != Warn {
+		t.Fatalf("below reserve must warn: %v", got)
+	}
+	i = in(50)
+	i.Snap.LastCheck = &scan.LastCheck{Time: now.Add(-5 * time.Minute), Result: scan.CheckError, Detail: "docker api: refused"}
+	if got := keys(Compute(i)); got["h/apply-error"] != Warn {
+		t.Fatalf("check error without LastApply failure must warn: %v", got)
+	}
+	// When LastApply already recorded the same failure, apply-failed covers it without duplicating apply-error.
+	i.Snap.LastApply = &scan.LastApply{Time: now.Add(-5 * time.Minute), Failed: 1}
+	got := keys(Compute(i))
+	if got["h/apply-failed"] != Warn || got["h/apply-error"] != "" {
+		t.Fatalf("duplicate error alert: %v", got)
+	}
+}
