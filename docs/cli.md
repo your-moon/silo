@@ -227,6 +227,19 @@ open to local compilation if the server is unreachable). See [build-cache.md](bu
 | `--server URL` | `$SILO_URL` | Pool server URL (empty: local L1 only). |
 | `--read-only` | `$SILO_GO_CACHE_READONLY` | Fetch remote hits without uploading new entries (for untrusted branches). |
 
+### `silo wait-io`
+
+Fail-open PSI I/O pressure gate for CI jobs. Reads `/proc/pressure/io` and waits while the chosen `avg10` metric
+stays at or above `--threshold`, up to `--timeout`. Always exits 0 once the timeout expires or when PSI is unavailable.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--threshold PCT` | `20` | Wait while `avg10` is at or above this percentage. |
+| `--metric full\|some` | `full` | Which `/proc/pressure/io` line to gate on (`full` or `some`). |
+| `--timeout DUR` | `60s` | Maximum wait before proceeding anyway. |
+| `--poll DUR` | `1s` | Polling interval while waiting. |
+| `--quiet` | off | Suppress stderr wait and resume messages. |
+
 ## Other
 
 `silo version` prints the build version. `silo help` prints the usage.
