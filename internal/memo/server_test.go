@@ -310,3 +310,33 @@ func TestVerifyDirect(t *testing.T) {
 		t.Fatalf("Verify = %+v, %v", p, err)
 	}
 }
+
+func TestProjectBranchIsolationRules(t *testing.T) {
+	cases := []struct {
+		name        string
+		p           Project
+		wantPrimary bool
+		wantWrite   string
+		wantReads   []string
+	}{
+		{"unknown ref/default defaults primary", Project{ID: 5}, true, "p5", []string{"p5"}},
+		{"default branch push", Project{ID: 5, Ref: "main", DefaultBranch: "main", PipelineSource: "push"}, true, "p5", []string{"p5"}},
+		{"tag build", Project{ID: 5, Ref: "v1.0.0", DefaultBranch: "main", Tag: true, PipelineSource: "push"}, true, "p5", []string{"p5"}},
+		{"feature branch push", Project{ID: 5, Ref: "feat/abc", DefaultBranch: "main", PipelineSource: "push"}, false, "p5_branch", []string{"p5_branch", "p5"}},
+		{"merge request pipeline", Project{ID: 5, Ref: "main", DefaultBranch: "main", PipelineSource: "merge_request_event"}, false, "p5_branch", []string{"p5_branch", "p5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.p.IsPrimary(); got != tc.wantPrimary {
+				t.Errorf("IsPrimary() = %v, want %v", got, tc.wantPrimary)
+			}
+			if got := tc.p.WriteIdent(); got != tc.wantWrite {
+				t.Errorf("WriteIdent() = %q, want %q", got, tc.wantWrite)
+			}
+			reads := tc.p.ReadIdents()
+			if strings.Join(reads, ",") != strings.Join(tc.wantReads, ",") {
+				t.Errorf("ReadIdents() = %v, want %v", reads, tc.wantReads)
+			}
+		})
+	}
+}

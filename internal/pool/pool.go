@@ -72,16 +72,17 @@ type Server struct {
 	Memo            *memo.Service       // DATA/memo, job tokens verified against fleet.yaml gitlab_url
 	BuildCache      *buildcache.Service // build_cache.dir of the serve config: remote build cache (Gradle); nil = off
 
-	store     sync.Mutex // one writer (save + compact) at a time
-	mu        sync.Mutex
-	psi       map[string]topo.Sample // each host's own I/O pressure as it last reported it with a config fetch
-	cache     map[string]*loadedEntry
-	jobCache  map[string]jobsEntry // each host's job record, re-read only when its file changed
-	gen       atomic.Uint64        // bumped by every push, join and invalidation: the fleet view is rebuilt after it
-	view      *fleetView
-	fleet     fleetState
-	joinFails ratelimit.Keyed // failed enroll-token checks per client address
-	binSum    binSum
+	hostLocksMu sync.Mutex
+	hostLocks   map[string]*sync.Mutex // per-host store lock (save + compact)
+	mu          sync.Mutex
+	psi         map[string]topo.Sample // each host's own I/O pressure as it last reported it with a config fetch
+	cache       map[string]*loadedEntry
+	jobCache    map[string]jobsEntry // each host's job record, re-read only when its file changed
+	gen         atomic.Uint64        // bumped by every push, join and invalidation: the fleet view is rebuilt after it
+	view        *fleetView
+	fleet       fleetState
+	joinFails   ratelimit.Keyed // failed enroll-token checks per client address
+	binSum      binSum
 }
 
 func New(data, token string, cfg *config.Config) *Server {
@@ -144,10 +145,34 @@ func (s *Server) Handler() http.Handler {
 		s.BuildCache.Register(mux)
 	}
 	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
+	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /hosts/{host}", s.hostPage)
 	mux.HandleFunc("GET /{$}", s.dashboard)
 	return mux
+}
+
+const (
+	apiTimeout    = 60 * time.Second
+	streamTimeout = 5 * time.Minute
+)
+
+// withDeadlines applies bounded per-request read/write deadlines instead of global http.Server timeouts so
+// large build cache blobs and binary downloads are not cut off at 60 s while API/HTML routes stay tight.
+func withDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d := apiTimeout
+		if strings.HasPrefix(r.URL.Path, "/gradle/cache/") ||
+			strings.HasPrefix(r.URL.Path, "/go/cache/") ||
+			r.URL.Path == "/download/silo" {
+			d = streamTimeout
+		}
+		rc := http.NewResponseController(w)
+		deadline := time.Now().Add(d)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Serve listens on every address and shuts down gracefully when ctx ends.
@@ -155,10 +180,8 @@ func (s *Server) Serve(ctx context.Context, addrs []string) error {
 	go s.Alerts.Run(ctx, time.Minute)
 	go s.warm()
 	srv := &http.Server{
-		Handler:           s.Handler(),
+		Handler:           withDeadlines(s.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
@@ -199,6 +222,21 @@ func tokenOK(want, header string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
+func (s *Server) lockHost(name string) func() {
+	s.hostLocksMu.Lock()
+	if s.hostLocks == nil {
+		s.hostLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.hostLocks[name]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.hostLocks[name] = mu
+	}
+	s.hostLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 func (s *Server) postSnapshot(w http.ResponseWriter, r *http.Request) {
 	who, status, msg := s.whoIs(r.Header.Get("Authorization"))
 	if status != 0 {
@@ -236,7 +274,7 @@ func (s *Server) postSnapshot(w http.ResponseWriter, r *http.Request) {
 	st := state.Store{Dir: filepath.Join(s.Data, snap.Host)}
 	newJobs := cleanJobs(snap.Jobs, s.Now())
 	snap.Jobs = nil // the server's job record is the one copy; the stored snapshot stays small
-	s.store.Lock()
+	unlock := s.lockHost(snap.Host)
 	_, err := jobs.Store{Dir: st.Dir}.Add(newJobs, s.Now())
 	if err == nil {
 		err = st.Save(&snap)
@@ -246,7 +284,7 @@ func (s *Server) postSnapshot(w http.ResponseWriter, r *http.Request) {
 		res := st.Compact(s.Now(), s.Keep)
 		pruned = res.Removed
 	}
-	s.store.Unlock()
+	unlock()
 	if err != nil {
 		http.Error(w, "store failed", http.StatusInternalServerError)
 		return

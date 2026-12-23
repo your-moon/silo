@@ -37,12 +37,47 @@ const (
 
 // Project is who a job token belongs to, as GitLab says.
 type Project struct {
-	ID    int64  // pipeline.project_id: the identity that isolates projects
-	Label string // path_with_namespace when GitLab gave it, else empty
+	ID             int64  // pipeline.project_id: the identity that isolates projects
+	Label          string // path_with_namespace when GitLab gave it, else empty
+	Ref            string // branch or tag name (job.ref)
+	DefaultBranch  string // project.default_branch when GitLab gave it
+	Tag            bool   // job.tag
+	PipelineSource string // job.pipeline.source (e.g. "push", "merge_request_event")
 }
 
-// Ident is the store's name for the project.
+// Ident is the store's primary namespace for the project.
 func (p Project) Ident() string { return fmt.Sprintf("p%d", p.ID) }
+
+// IsPrimary reports whether this job runs on the project's default branch or a tag (and not a merge-request
+// pipeline), so it may write to the project's primary build cache namespace. When GitLab did not report a ref
+// or default branch, it defaults to true for compatibility.
+func (p Project) IsPrimary() bool {
+	if p.PipelineSource == "merge_request_event" {
+		return false
+	}
+	if p.Tag || p.Ref == "" || p.DefaultBranch == "" {
+		return true
+	}
+	return p.Ref == p.DefaultBranch
+}
+
+// WriteIdent is the build cache namespace a PUT writes into: primary jobs write to p<id>; non-default
+// branches and merge-request pipelines write to p<id>_branch so they cannot poison the default branch's cache.
+func (p Project) WriteIdent() string {
+	if p.IsPrimary() {
+		return p.Ident()
+	}
+	return p.Ident() + "_branch"
+}
+
+// ReadIdents are the build cache namespaces a GET/HEAD checks, in order. Non-primary jobs check their branch
+// namespace first and fall back to the primary namespace so they still hit warm default-branch caches.
+func (p Project) ReadIdents() []string {
+	if p.IsPrimary() {
+		return []string{p.Ident()}
+	}
+	return []string{p.Ident() + "_branch", p.Ident()}
+}
 
 var (
 	errTooManyVerifications = errors.New("too many token verifications from this address")
@@ -251,11 +286,15 @@ func (v *Verifier) fetch(base string, sum [32]byte, token string) (Project, erro
 	}
 	var job struct {
 		Status   string `json:"status"`
+		Ref      string `json:"ref"`
+		Tag      bool   `json:"tag"`
 		Pipeline struct {
-			ProjectID int64 `json:"project_id"`
+			ProjectID int64  `json:"project_id"`
+			Source    string `json:"source"`
 		} `json:"pipeline"`
 		Project struct {
-			Path string `json:"path_with_namespace"`
+			Path          string `json:"path_with_namespace"`
+			DefaultBranch string `json:"default_branch"`
 		} `json:"project"`
 	}
 	code, err := v.getJSON(ctx, base+"/api/v4/job", token, &job)
@@ -271,13 +310,26 @@ func (v *Verifier) fetch(base string, sum [32]byte, token string) (Project, erro
 		v.remember(sum, now)
 		return Project{}, errTokenInvalid // a finished job's token is no credential
 	}
-	p := Project{ID: job.Pipeline.ProjectID, Label: job.Project.Path}
-	if p.Label == "" { // GET /job does not carry the path; the label is for people, the id is the identity
+	p := Project{
+		ID:             job.Pipeline.ProjectID,
+		Label:          job.Project.Path,
+		Ref:            job.Ref,
+		DefaultBranch:  job.Project.DefaultBranch,
+		Tag:            job.Tag,
+		PipelineSource: job.Pipeline.Source,
+	}
+	if p.Label == "" || (p.Ref != "" && p.DefaultBranch == "" && p.PipelineSource != "merge_request_event" && !p.Tag) {
 		var pr struct {
-			Path string `json:"path_with_namespace"`
+			Path          string `json:"path_with_namespace"`
+			DefaultBranch string `json:"default_branch"`
 		}
 		if code, err := v.getJSON(ctx, fmt.Sprintf("%s/api/v4/projects/%d", base, p.ID), token, &pr); err == nil && code == http.StatusOK {
-			p.Label = pr.Path
+			if p.Label == "" {
+				p.Label = pr.Path
+			}
+			if p.DefaultBranch == "" {
+				p.DefaultBranch = pr.DefaultBranch
+			}
 		}
 	}
 	v.mu.Lock()

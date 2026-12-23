@@ -2,6 +2,7 @@ package buildcache
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,13 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/your-moon/silo/internal/memo"
 )
 
-type fakeJob struct{ ID int64 }
+type fakeJob struct {
+	ID            int64
+	Ref           string
+	DefaultBranch string
+	Tag           bool
+	Source        string
+}
 
 func newCacheServer(t *testing.T, tokens map[string]fakeJob, maxEntry int64) (*httptest.Server, *Service) {
 	t.Helper()
@@ -29,10 +37,25 @@ func newCacheServer(t *testing.T, tokens map[string]fakeJob, maxEntry int64) (*h
 			return
 		}
 		if r.URL.Path == "/api/v4/job" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "running", "pipeline": map[string]any{"project_id": j.ID}})
+			pipeline := map[string]any{"project_id": j.ID}
+			if j.Source != "" {
+				pipeline["source"] = j.Source
+			}
+			body := map[string]any{"status": "running", "pipeline": pipeline}
+			if j.Ref != "" {
+				body["ref"] = j.Ref
+			}
+			if j.Tag {
+				body["tag"] = true
+			}
+			_ = json.NewEncoder(w).Encode(body)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"path_with_namespace": "g/p"})
+		pr := map[string]any{"path_with_namespace": "g/p"}
+		if j.DefaultBranch != "" {
+			pr["default_branch"] = j.DefaultBranch
+		}
+		_ = json.NewEncoder(w).Encode(pr)
 	}))
 	t.Cleanup(gl.Close)
 	v := memo.NewVerifier(func() string { return gl.URL })
@@ -301,5 +324,191 @@ func decodeResponses(t *testing.T, r io.Reader) []progResponse {
 			t.Fatal(err)
 		}
 		out = append(out, resp)
+	}
+}
+
+func TestGoCacheGzipWireCompressionAndLimits(t *testing.T) {
+	ts, svc := newCacheServer(t, map[string]fakeJob{"tA": {ID: 10}}, 8<<10) // 8 KiB max entry
+	key := strings.Repeat("c", 64) + ".o"
+	payload := bytes.Repeat([]byte("compiled-go-archive-"), 200) // 4000 bytes, highly compressible
+
+	// Gzipped PUT stores the uncompressed bytes on disk.
+	var gzBuf bytes.Buffer
+	gzw, _ := gzip.NewWriterLevel(&gzBuf, gzip.BestSpeed)
+	_, _ = gzw.Write(payload)
+	_ = gzw.Close()
+	if gzBuf.Len() >= len(payload)/5 {
+		t.Fatalf("expected strong compression, got %d vs %d", gzBuf.Len(), len(payload))
+	}
+	req, _ := http.NewRequest("PUT", ts.URL+"/go/cache/"+key, bytes.NewReader(gzBuf.Bytes()))
+	req.Header.Set("JOB-TOKEN", "tA")
+	req.Header.Set("Content-Encoding", "gzip")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("gzip PUT: %d", resp.StatusCode)
+	}
+
+	// Raw HTTP GET with Accept-Encoding: gzip (DisableCompression: true so we inspect wire encoding).
+	rawClient := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	req, _ = http.NewRequest("GET", ts.URL+"/go/cache/"+key, nil)
+	req.Header.Set("JOB-TOKEN", "tA")
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err = rawClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "gzip" {
+		resp.Body.Close()
+		t.Fatalf("expected gzipped GET response, got status=%d encoding=%q", resp.StatusCode, resp.Header.Get("Content-Encoding"))
+	}
+	gzr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		resp.Body.Close()
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	got, err := io.ReadAll(gzr)
+	gzr.Close()
+	resp.Body.Close()
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("decompressed GET mismatch: err=%v len=%d", err, len(got))
+	}
+
+	// Zip bomb (small compressed body that expands past MaxEntry = 8 KiB) must be rejected with 413.
+	var bombBuf bytes.Buffer
+	gzw, _ = gzip.NewWriterLevel(&bombBuf, gzip.BestSpeed)
+	_, _ = gzw.Write(bytes.Repeat([]byte("A"), 32<<10))
+	_ = gzw.Close()
+	req, _ = http.NewRequest("PUT", ts.URL+"/go/cache/"+strings.Repeat("d", 64)+".o", bytes.NewReader(bombBuf.Bytes()))
+	req.Header.Set("JOB-TOKEN", "tA")
+	req.Header.Set("Content-Encoding", "gzip")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized gzip PUT: %d, want 413", resp.StatusCode)
+	}
+
+	// Corrupt gzip body must return 400.
+	req, _ = http.NewRequest("PUT", ts.URL+"/go/cache/"+strings.Repeat("e", 64)+".o", strings.NewReader("not-gzip"))
+	req.Header.Set("JOB-TOKEN", "tA")
+	req.Header.Set("Content-Encoding", "gzip")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad gzip PUT: %d, want 400", resp.StatusCode)
+	}
+
+	// Verify RunGoCacheProg actually uses gzip on PUT and works end-to-end with a >1 KiB blob.
+	var sawGzipPut atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.Header.Get("Content-Encoding") == "gzip" {
+			sawGzipPut.Store(true)
+		}
+		mux := http.NewServeMux()
+		svc.Register(mux)
+		mux.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	aid := sha256.Sum256([]byte("gz-action"))
+	oid := sha256.Sum256([]byte("gz-output"))
+	var in1, out1 bytes.Buffer
+	enc := json.NewEncoder(&in1)
+	_ = enc.Encode(progRequest{ID: 1, Command: "put", ActionID: aid[:], OutputID: oid[:], BodySize: int64(len(payload))})
+	_ = enc.Encode(payload)
+	_ = enc.Encode(progRequest{ID: 2, Command: "close"})
+	if err := RunGoCacheProg(context.Background(), GoCacheProgOpts{
+		Dir: t.TempDir(), Server: proxy.URL, Token: "tA",
+	}, &in1, &out1); err != nil {
+		t.Fatalf("host1 gzip RunGoCacheProg: %v", err)
+	}
+	if !sawGzipPut.Load() {
+		t.Fatal("expected RunGoCacheProg to send Content-Encoding: gzip for compressible >=1KiB blob")
+	}
+	var in2, out2 bytes.Buffer
+	enc2 := json.NewEncoder(&in2)
+	_ = enc2.Encode(progRequest{ID: 1, Command: "get", ActionID: aid[:]})
+	_ = enc2.Encode(progRequest{ID: 2, Command: "close"})
+	if err := RunGoCacheProg(context.Background(), GoCacheProgOpts{
+		Dir: t.TempDir(), Server: proxy.URL, Token: "tA", ReadOnly: true,
+	}, &in2, &out2); err != nil {
+		t.Fatalf("host2 gzip RunGoCacheProg: %v", err)
+	}
+	resps := decodeResponses(t, &out2)
+	if len(resps) < 2 || resps[1].Miss || resps[1].Size != int64(len(payload)) {
+		t.Fatalf("host2 gzip hit mismatch: %+v", resps)
+	}
+	gotDisk, err := os.ReadFile(resps[1].DiskPath)
+	if err != nil || !bytes.Equal(gotDisk, payload) {
+		t.Fatalf("host2 gzip disk content mismatch: err=%v len=%d", err, len(gotDisk))
+	}
+}
+
+func TestGoCacheBranchIsolation(t *testing.T) {
+	ts, svc := newCacheServer(t, map[string]fakeJob{
+		"mainTok": {ID: 10, Ref: "main", DefaultBranch: "main", Source: "push"},
+		"mrTok":   {ID: 10, Ref: "feat/x", DefaultBranch: "main", Source: "merge_request_event"},
+		"featTok": {ID: 10, Ref: "feat/y", DefaultBranch: "main", Source: "push"},
+	}, 1<<20)
+
+	do := func(method, key, tok, body string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+"/go/cache/"+key, strings.NewReader(body))
+		req.Header.Set("JOB-TOKEN", tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+
+	kMain := strings.Repeat("1", 64) + ".o"
+	kBranch := strings.Repeat("2", 64) + ".o"
+
+	// 1. Default branch populates primary namespace p10.
+	if c, _ := do("PUT", kMain, "mainTok", "from-main"); c != 201 {
+		t.Fatalf("main PUT: %d", c)
+	}
+	// 2. MR pipeline reads main's warm cache via fallback (single hit, zero misses!).
+	if c, b := do("GET", kMain, "mrTok", ""); c != 200 || b != "from-main" {
+		t.Fatalf("MR fallback GET: %d %q", c, b)
+	}
+	// 3. MR pipeline writes to p10_branch, NOT p10; main cannot see it (no poisoning!).
+	if c, _ := do("PUT", kBranch, "mrTok", "from-mr"); c != 201 {
+		t.Fatalf("MR PUT: %d", c)
+	}
+	if c, _ := do("PUT", kMain, "mrTok", "poisoned-main"); c != 201 {
+		t.Fatalf("MR overwrite PUT: %d", c)
+	}
+	if c, b := do("GET", kMain, "mainTok", ""); c != 200 || b != "from-main" {
+		t.Fatalf("main was poisoned by MR write: %d %q", c, b)
+	}
+	if c, _ := do("GET", kBranch, "mainTok", ""); c != 404 {
+		t.Fatalf("main saw branch-only entry: %d", c)
+	}
+	// 4. Another feature branch shares p10_branch and sees the branch entry.
+	if c, b := do("GET", kBranch, "featTok", ""); c != 200 || b != "from-mr" {
+		t.Fatalf("feature branch GET: %d %q", c, b)
+	}
+
+	// Verify hit/miss counters were not double-counted across fallback namespaces:
+	// GETs above: 1) kMain mrTok -> hit, 2) kMain mainTok -> hit, 3) kBranch mainTok -> miss, 4) kBranch featTok -> hit.
+	for _, st := range svc.Store.Stats() {
+		if st.Proto == GoProto {
+			if st.Hits != 3 || st.Misses != 1 {
+				t.Errorf("expected 3 hits and 1 miss (no double-count), got %+v", st)
+			}
+		}
 	}
 }

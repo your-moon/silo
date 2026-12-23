@@ -8,9 +8,24 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `GET /metrics` on `silo serve`: zero-dependency Prometheus text-format (0.0.4) metrics covering hosts, scan age,
+  alerts, PSI I/O pressure, disk usage/headroom/growth/days-to-full, owner budgets, remote build cache counters,
+  `silo memo` hits/savings, and warm database status.
+- Automatic branch-scoped build cache isolation: when GitLab reports a job's ref/pipeline source and the project's
+  default branch, non-default branches and merge-request pipelines write build cache entries to `p<id>_branch` while
+  falling back to `p<id>` on reads, preventing untrusted branches from poisoning the default branch's cache.
 - `silo gocacheprog`: Go 1.24+ `GOCACHEPROG` helper and `/go/cache/{key}` HTTP build cache protocol on the pool
   server, letting Go runners share one content-addressed, project-isolated build and test cache over HTTP without
-  shared filesystems (`--read-only` / `SILO_GO_CACHE_READONLY=1` supported for untrusted branches).
+  shared filesystems (`--read-only` / `SILO_GO_CACHE_READONLY=1` supported for untrusted branches), with worker-sized
+  HTTP connection pooling and transparent gzip wire compression.
+
+### Changed
+
+- `silo serve` now locks snapshot writes and compactions per host instead of behind one global mutex, and applies
+  per-route read/write deadlines (60 s for API/HTML routes, 5 min for `/gradle/cache/`, `/go/cache/` and
+  `/download/silo`) so large artifact transfers are not cut off at 60 s.
+- `buildcache.Store` updates entry and byte totals incrementally on `Put` and reconciles external evictions every
+  10 minutes instead of walking the entire cache tree every 30 seconds.
 
 ### Fixed
 

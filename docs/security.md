@@ -38,11 +38,11 @@ Layers that limit it:
 
 | route | who may call it |
 | --- | --- |
-| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths and job durations. |
+| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/metrics`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths, Prometheus metrics and job durations. |
 | `GET /install.sh`, `/deploy/<unit>`, `/download/silo` | anyone who can reach the port. The binary comes with a sha256 header that the installer checks, but the header comes from the same server, so this protects against a bad download, not against a hostile network. |
 | `POST /api/v1/join` | anyone with the **enroll token**; rate-limited to 10 attempts a minute. Gives the caller its own host token. |
 | `POST /api/v1/snapshots`, `GET /api/v1/config/<host>` | a **host token**, for that host only. A host cannot push as, or fetch the config of, another host. |
-| `GET\|POST /api/v1/memo/<key>`, `GET\|HEAD\|PUT /gradle/cache/<key>` | a GitLab **job token**, verified with GitLab. |
+| `GET\|POST /api/v1/memo/<key>`, `GET\|HEAD\|PUT /gradle/cache/<key>`, `GET\|HEAD\|PUT /go/cache/<key>` | a GitLab **job token**, verified with GitLab. |
 
 Host tokens are stored only as a sha256 in `DATA/hosts.json`. `silo hosts revoke NAME` makes a host's token fail
 at once. Tokens are never printed or passed as arguments (`SILO_ENROLL_TOKEN` and token files are used instead).

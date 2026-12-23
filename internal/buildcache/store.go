@@ -83,40 +83,69 @@ func (s *Store) path(ns, proto, key string) (string, error) {
 
 // Open returns the entry and its size and counts a hit; ErrNotFound counts a miss. A hit touches the mtime.
 func (s *Store) Open(ns, proto, key string) (*os.File, int64, error) {
+	return s.OpenFirst([]string{ns}, proto, key)
+}
+
+// OpenFirst checks each namespace in order, returning the first hit (and touching its mtime) and counting
+// exactly one hit or one miss for proto regardless of how many namespaces were tried.
+func (s *Store) OpenFirst(nss []string, proto, key string) (*os.File, int64, error) {
 	c := s.counter(proto)
-	p, err := s.path(ns, proto, key)
-	if err != nil {
+	if len(nss) == 0 {
 		c.misses.Add(1)
-		return nil, 0, err
+		return nil, 0, ErrBadName
 	}
-	f, err := os.Open(p)
-	if err != nil {
-		c.misses.Add(1)
-		return nil, 0, ErrNotFound
+	var lastErr error = ErrNotFound
+	for _, ns := range nss {
+		p, err := s.path(ns, proto, key)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			lastErr = ErrNotFound
+			continue
+		}
+		fi, err := f.Stat()
+		if err != nil || !fi.Mode().IsRegular() {
+			f.Close()
+			lastErr = ErrNotFound
+			continue
+		}
+		now := s.Now()
+		_ = os.Chtimes(p, now, now) // best effort: a read-only store still serves
+		c.hits.Add(1)
+		return f, fi.Size(), nil
 	}
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		f.Close()
-		c.misses.Add(1)
-		return nil, 0, ErrNotFound
-	}
-	now := s.Now()
-	_ = os.Chtimes(p, now, now) // best effort: a read-only store still serves
-	c.hits.Add(1)
-	return f, fi.Size(), nil
+	c.misses.Add(1)
+	return nil, 0, lastErr
 }
 
 // Stat answers "is there an entry" without counting or touching.
 func (s *Store) Stat(ns, proto, key string) (int64, error) {
-	p, err := s.path(ns, proto, key)
-	if err != nil {
-		return 0, err
+	return s.StatFirst([]string{ns}, proto, key)
+}
+
+// StatFirst answers "is there an entry" across namespaces in order without counting or touching.
+func (s *Store) StatFirst(nss []string, proto, key string) (int64, error) {
+	if len(nss) == 0 {
+		return 0, ErrBadName
 	}
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return 0, ErrNotFound
+	var lastErr error = ErrNotFound
+	for _, ns := range nss {
+		p, err := s.path(ns, proto, key)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			lastErr = ErrNotFound
+			continue
+		}
+		return fi.Size(), nil
 	}
-	return fi.Size(), nil
+	return 0, lastErr
 }
 
 // Put stores r as the entry. size is the declared length, or -1 when unknown; one over the cap is refused
@@ -156,11 +185,37 @@ func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return err
 	}
+	var oldSize int64
+	hadOld := false
+	if oldFi, err := os.Stat(p); err == nil && oldFi.Mode().IsRegular() {
+		oldSize = oldFi.Size()
+		hadOld = true
+	}
 	if err := os.Rename(tmp.Name(), p); err != nil {
 		return err
 	}
 	c.puts.Add(1)
+	s.recordPutUsage(proto, n, hadOld, oldSize)
 	return nil
+}
+
+func (s *Store) recordPutUsage(proto string, newSize int64, hadOld bool, oldSize int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.use == nil {
+		return
+	}
+	u := s.use[proto]
+	if hadOld {
+		u.bytes += newSize - oldSize
+	} else {
+		u.entries++
+		u.bytes += newSize
+	}
+	if u.bytes < 0 {
+		u.bytes = 0
+	}
+	s.use[proto] = u
 }
 
 // ProtoStats is one protocol's row on the pool page: counters since the server started, and what is on disk.
@@ -182,11 +237,13 @@ func (p ProtoStats) HitRate() float64 {
 	return float64(p.Hits) / float64(p.Hits+p.Misses)
 }
 
-const usageEvery = 30 * time.Second
+// usageEvery is how often Stats reconciles on-disk totals against external evictions (silo apply).
+// New Puts update usage in O(1), so a full tree walk only needs to run occasionally in the background.
+const usageEvery = 10 * time.Minute
 
 // Stats lists every protocol seen since start or found on disk. The first call walks the store synchronously
-// so an initial page load shows real totals; later refreshes run in the background at most every 30 s so
-// dashboard requests never stall on a large cache tree.
+// so an initial page load shows real totals; Put updates totals incrementally and later full walks run in the
+// background at most every 10 minutes so dashboard requests never stall on a large cache tree.
 func (s *Store) Stats() []ProtoStats {
 	s.mu.Lock()
 	if s.use == nil {

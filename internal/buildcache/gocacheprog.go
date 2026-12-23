@@ -2,6 +2,7 @@ package buildcache
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -77,11 +78,18 @@ func RunGoCacheProg(ctx context.Context, opts GoCacheProgOpts, in io.Reader, out
 	}
 	opts.Dir = absDir
 	opts.Server = strings.TrimRight(opts.Server, "/")
-	if opts.Client == nil {
-		opts.Client = &http.Client{Timeout: 30 * time.Second}
-	}
 	if opts.Workers <= 0 {
 		opts.Workers = 8
+	}
+	if opts.Client == nil {
+		// DefaultTransport caps MaxIdleConnsPerHost at 2, which forces 6 of 8 workers to churn TCP
+		// connections on every object. Size the pool to match Workers so keep-alive connections are reused.
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = opts.Workers * 4
+		tr.MaxIdleConnsPerHost = opts.Workers * 2
+		tr.MaxConnsPerHost = opts.Workers * 2
+		tr.IdleConnTimeout = 90 * time.Second
+		opts.Client = &http.Client{Transport: tr, Timeout: 30 * time.Second}
 	}
 	if opts.DrainWait <= 0 {
 		opts.DrainWait = 15 * time.Second
@@ -473,6 +481,8 @@ func (p *goCacheProg) httpPutBytes(ctx context.Context, key string, data []byte)
 	return resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK
 }
 
+const gzipBufferLimit = 4 << 20
+
 func (p *goCacheProg) httpPutFile(ctx context.Context, key, src string) bool {
 	f, err := os.Open(src)
 	if err != nil {
@@ -483,11 +493,59 @@ func (p *goCacheProg) httpPutFile(ctx context.Context, key, src string) bool {
 	if err != nil {
 		return false
 	}
-	req, err := p.newReq(ctx, http.MethodPut, key, f)
+	size := fi.Size()
+	var (
+		body      io.Reader = f
+		bodyLen   int64     = size
+		gzipped   bool
+		pipeClose func()
+	)
+	switch {
+	case size >= gzipMinBytes && size <= gzipBufferLimit:
+		var buf bytes.Buffer
+		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err == nil {
+			_, cErr := io.Copy(gz, f)
+			if cErr == nil && gz.Close() == nil && int64(buf.Len()) < size {
+				body = bytes.NewReader(buf.Bytes())
+				bodyLen = int64(buf.Len())
+				gzipped = true
+			} else if _, serr := f.Seek(0, io.SeekStart); serr != nil {
+				return false
+			}
+		}
+	case size > gzipBufferLimit:
+		pr, pw := io.Pipe()
+		go func() {
+			gz, err := gzip.NewWriterLevel(pw, gzip.BestSpeed)
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_, err = io.Copy(gz, f)
+			if cerr := gz.Close(); err == nil {
+				err = cerr
+			}
+			_ = pw.CloseWithError(err)
+		}()
+		body = pr
+		bodyLen = -1
+		gzipped = true
+		pipeClose = func() { _ = pr.Close() }
+	}
+	if pipeClose != nil {
+		defer pipeClose()
+	}
+	req, err := p.newReq(ctx, http.MethodPut, key, body)
 	if err != nil {
 		return false
 	}
-	req.ContentLength = fi.Size()
+	if bodyLen >= 0 {
+		req.ContentLength = bodyLen
+	}
+	if gzipped {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
 	resp, err := p.opts.Client.Do(req)
 	if err != nil {
 		return false

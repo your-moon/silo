@@ -49,6 +49,9 @@ build_cache: {dir: /var/lib/silo/pool/buildcache, max_entry: 100MiB}
 Authentication is the job token as the Basic-auth password (the user name is anything). The server verifies it like
 the memo does: `GET <gitlab_url>/api/v4/job`, the job must be running, identity `p<project id>`, a verified token
 cached for an hour. Entries are stored under `<dir>/p<id>/gradle/<key[:2]>/<key>`; a project never sees another's.
+When GitLab reports a job's branch and the project's default branch, non-default branches and merge-request
+pipelines write to `<dir>/p<id>_branch/...` while still falling back to `<dir>/p<id>/...` on reads, so an untrusted
+branch benefits from warm default-branch caches without being able to poison them.
 A read that cannot be answered for any reason (bad token, GitLab down, store error) is a 404, so Gradle builds. A
 write is never dropped silently: 401 for a refused token, 413 over the entry cap, 503 when GitLab cannot be asked,
 500 for a store error; Gradle logs it and keeps building. The pool page has a "Build cache" section with one row
@@ -86,9 +89,11 @@ docker run --rm -v /usr/local/bin/silo:/usr/local/bin/silo:ro \
   golang:1.25 go test ./...
 ```
 
-Local hits stay on disk (sub-millisecond); misses pull from the pool server so runners share one Go build and test
-cache without NFS/virtiofs. Set `--read-only` (or `SILO_GO_CACHE_READONLY=1`) on untrusted merge-request branches so
-they read the warm cache without pushing entries. All remote failures fail open to local compilation.
+Local hits stay on disk (sub-millisecond); misses pull from the pool server over pooled HTTP connections with
+transparent gzip wire compression for blobs of 1 KiB or larger so runners share one Go build and test cache without
+NFS/virtiofs. Non-default branches and merge-request pipelines are automatically isolated to `p<id>_branch` on write
+while reading through from `p<id>`; you can also set `--read-only` (or `SILO_GO_CACHE_READONLY=1`) to skip remote
+uploads altogether. All remote failures fail open to local compilation.
 
 ## Read-only dependency cache
 

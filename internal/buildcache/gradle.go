@@ -33,20 +33,16 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /go/cache/{key}", s.goPut)
 }
 
-// who is the namespace of the job whose token is the Basic-auth password (the user name is anything).
-func (s *Service) who(r *http.Request) (string, error) {
+// who verifies the job whose token is the Basic-auth password (the user name is anything).
+func (s *Service) who(r *http.Request) (memo.Project, error) {
 	_, token, _ := r.BasicAuth()
-	p, err := s.V.Verify(memo.WithClient(r.Context(), memo.ClientAddr(r)), token)
-	if err != nil {
-		return "", err
-	}
-	return p.Ident(), nil
+	return s.V.Verify(memo.WithClient(r.Context(), memo.ClientAddr(r)), token)
 }
 
 // gradleGet fails open: a caller that cannot be identified, a bad key and a store error are all a miss (404),
 // so Gradle just builds.
 func (s *Service) gradleGet(w http.ResponseWriter, r *http.Request) {
-	ns, err := s.who(r)
+	p, err := s.who(r)
 	if err != nil {
 		s.Store.Miss(GradleProto)
 		http.Error(w, "miss", http.StatusNotFound)
@@ -54,7 +50,7 @@ func (s *Service) gradleGet(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	if r.Method == http.MethodHead {
-		n, err := s.Store.Stat(ns, GradleProto, key)
+		n, err := s.Store.StatFirst(p.ReadIdents(), GradleProto, key)
 		if err != nil {
 			http.Error(w, "miss", http.StatusNotFound)
 			return
@@ -62,7 +58,7 @@ func (s *Service) gradleGet(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 		return
 	}
-	f, n, err := s.Store.Open(ns, GradleProto, key)
+	f, n, err := s.Store.OpenFirst(p.ReadIdents(), GradleProto, key)
 	if err != nil {
 		http.Error(w, "miss", http.StatusNotFound)
 		return
@@ -75,7 +71,7 @@ func (s *Service) gradleGet(w http.ResponseWriter, r *http.Request) {
 
 // gradlePut never drops an entry silently: every failure is a 4xx or 5xx, which Gradle logs and builds on.
 func (s *Service) gradlePut(w http.ResponseWriter, r *http.Request) {
-	ns, err := s.who(r)
+	p, err := s.who(r)
 	switch {
 	case memo.IsInvalid(err):
 		w.Header().Set("WWW-Authenticate", `Basic realm="silo"`)
@@ -85,7 +81,7 @@ func (s *Service) gradlePut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	switch err := s.Store.Put(ns, GradleProto, r.PathValue("key"), r.Body, r.ContentLength); {
+	switch err := s.Store.Put(p.WriteIdent(), GradleProto, r.PathValue("key"), r.Body, r.ContentLength); {
 	case err == nil:
 		w.WriteHeader(http.StatusCreated)
 	case errors.Is(err, ErrTooLarge):

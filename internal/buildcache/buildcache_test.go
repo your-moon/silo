@@ -234,3 +234,50 @@ func TestGradleStoreFailureIs5xx(t *testing.T) {
 		t.Fatalf("store failure on read is a miss: %d", c)
 	}
 }
+
+func TestStoreLivePutDeltas(t *testing.T) {
+	s := NewStore(t.TempDir(), 1<<20)
+	// First Stats() initializes s.use via synchronous walk (empty).
+	if st := s.Stats(); len(st) != 0 {
+		t.Fatalf("initial stats = %+v, want empty", st)
+	}
+	k1 := strings.Repeat("a1", 16)
+	k2 := strings.Repeat("b2", 16)
+	if err := s.Put("p1", "gradle", k1, strings.NewReader("12345"), 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("p1", "gradle", k2, strings.NewReader("1234567890"), 10); err != nil {
+		t.Fatal(err)
+	}
+	// Overwrite k1 with a larger body: entries stays 2, bytes becomes 20.
+	if err := s.Put("p1", "gradle", k1, strings.NewReader("0123456789"), 10); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Stats()
+	if len(st) != 1 || st[0].Entries != 2 || st[0].Bytes != 20 || st[0].Puts != 3 {
+		t.Fatalf("live put deltas failed: %+v", st)
+	}
+}
+
+func TestGradleBranchIsolation(t *testing.T) {
+	ts, _ := newCacheServer(t, map[string]fakeJob{
+		"mainTok": {ID: 7, Ref: "main", DefaultBranch: "main", Source: "push"},
+		"mrTok":   {ID: 7, Ref: "mr-1", DefaultBranch: "main", Source: "merge_request_event"},
+	}, 1<<20)
+	u := ts.URL + "/gradle/cache/" + strings.Repeat("7a", 16)
+	if c, _ := req(t, "PUT", u, "mainTok", "clean-main"); c != 201 {
+		t.Fatalf("main PUT: %d", c)
+	}
+	if c, b := req(t, "GET", u, "mrTok", ""); c != 200 || b != "clean-main" {
+		t.Fatalf("MR fallback GET: %d %q", c, b)
+	}
+	if c, _ := req(t, "PUT", u, "mrTok", "untrusted-mr"); c != 201 {
+		t.Fatalf("MR PUT: %d", c)
+	}
+	if c, b := req(t, "GET", u, "mainTok", ""); c != 200 || b != "clean-main" {
+		t.Fatalf("main poisoned by MR gradle PUT: %d %q", c, b)
+	}
+	if c, b := req(t, "GET", u, "mrTok", ""); c != 200 || b != "untrusted-mr" {
+		t.Fatalf("MR should read its own branch override: %d %q", c, b)
+	}
+}
