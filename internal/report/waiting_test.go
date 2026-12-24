@@ -8,6 +8,7 @@ import (
 	"github.com/your-moon/silo/internal/ci"
 	gl "github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/jobs"
+	"github.com/your-moon/silo/internal/scan"
 )
 
 func TestWaitingJobsAreGroupedAndSayWhatTheyWaitFor(t *testing.T) {
@@ -80,5 +81,28 @@ func TestWaitingJobsAreGroupedAndSayWhatTheyWaitFor(t *testing.T) {
 	}
 	if pg := ask(gl.Queue{}); pg.Known || pg.AskedS != -1 {
 		t.Errorf("never asked: %+v", pg)
+	}
+}
+
+// The server has room for more jobs, but the only runner that takes these is at its own limit.
+func TestWaitingIsNotFreeWhenTheRunnerIsAtItsLimit(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	told := func(int64, int64) gl.Info {
+		return gl.Info{Jobs: map[int64]gl.Job{1: {Tags: []string{"shared"}}, 2: {Tags: []string{"shared"}}}}
+	}
+	free := func(limit int) bool {
+		hd := []ci.HostData{{Name: "ci-1",
+			Snap:    &scan.Snapshot{Runner: &scan.RunnerConfig{Concurrent: 8, Runners: []scan.RunnerLimit{{Name: "shared", Limit: limit}, {Name: "other"}}}},
+			Jobs:    []jobs.Job{{ID: 1, ProjectID: 7, Project: "acme/api", PipelineID: 40, RunnerName: "shared", Slots: 8, Time: now.Add(-time.Hour)}},
+			Running: []jobs.Taken{{ID: 2, ProjectID: 7, Project: "acme/api", PipelineID: 40, RunnerName: "shared", Slots: 8, Time: now.Add(-time.Minute)}}}}
+		q := gl.Queue{At: now, Heard: now, Jobs: []gl.Pending{{ProjectID: 7, Project: "acme/api", PipelineID: 41, JobID: 9, Name: "j", Tags: []string{"shared"}, Since: now.Add(-time.Minute)}}}
+		pg := Waiting(q, "", true, hd, map[string]Live{"ci-1": {Fresh: true}}, now, "", told, func(int64) bool { return false }, nil)
+		return pg.Groups[0].Free
+	}
+	if free(1) {
+		t.Error("the runner is at its limit of 1")
+	}
+	if !free(2) || !free(0) {
+		t.Error("the runner may take another")
 	}
 }

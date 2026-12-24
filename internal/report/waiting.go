@@ -50,6 +50,7 @@ type WaitingPage struct {
 // takes is what one runner has been seen to run.
 type takes struct {
 	host     string
+	name     string
 	tags     map[string]bool
 	untagged bool
 	projects map[string]bool
@@ -67,15 +68,15 @@ func taken(hd []ci.HostData, told Told) []*takes {
 	var out []*takes
 	for _, h := range hd {
 		by := map[string]*takes{}
-		saw := func(runner, project string, projectID, pipeline, job int64) {
+		saw := func(runner, token, project string, projectID, pipeline, job int64) {
 			j, ok := told(projectID, pipeline).Jobs[job]
 			if !ok {
 				return
 			}
-			t := by[runner]
+			t := by[runner+"/"+token]
 			if t == nil {
-				t = &takes{host: h.Name, tags: map[string]bool{}, projects: map[string]bool{}}
-				by[runner] = t
+				t = &takes{host: h.Name, name: runner, tags: map[string]bool{}, projects: map[string]bool{}}
+				by[runner+"/"+token] = t
 				out = append(out, t)
 			}
 			t.projects[project] = true
@@ -85,10 +86,10 @@ func taken(hd []ci.HostData, told Told) []*takes {
 			}
 		}
 		for _, j := range h.Jobs {
-			saw(j.RunnerName+"/"+j.Runner, j.Project, j.ProjectID, j.PipelineID, j.ID)
+			saw(j.RunnerName, j.Runner, j.Project, j.ProjectID, j.PipelineID, j.ID)
 		}
 		for _, j := range h.Running {
-			saw(j.RunnerName+"/"+j.Runner, j.Project, j.ProjectID, j.PipelineID, j.ID)
+			saw(j.RunnerName, j.Runner, j.Project, j.ProjectID, j.PipelineID, j.ID)
 		}
 	}
 	return out
@@ -125,15 +126,25 @@ func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[stri
 	}
 	pg.Known, pg.Partial, pg.Capped = true, q.Partial, q.Capped
 
+	// A runner is free when its host has a free slot and it is below its own limit.
+	full := map[[2]string]bool{}
 	free := map[string]bool{}
 	for _, h := range hd {
-		busy := 0
+		busy, by := 0, map[string]int{}
 		for _, t := range h.Running {
 			if !ended(h.Jobs, t) {
 				busy++
+				by[t.RunnerName]++
 			}
 		}
 		free[h.Name] = lives[h.Name].Fresh && busy < h.SlotsOf()
+		for name, n := range by {
+			limit := 0
+			if h.Snap != nil {
+				limit = h.Snap.Runner.LimitOf(name)
+			}
+			full[[2]string{h.Name, name}] = limit > 0 && n >= limit
+		}
 	}
 	runners := taken(hd, told)
 
@@ -169,7 +180,9 @@ func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[stri
 		if !ok {
 			g := waitingGroup{Key: key, Project: j.Project, PipelineID: j.PipelineID, Title: j.Ref, By: j.By, Link: gitlabPath(gitlab, j.Project, "pipelines", j.PipelineID),
 				Known: known(j.PipelineID), Stuck: j.Stuck, Tags: tags, SinceS: max(0, now.Sub(j.Since).Seconds()), Hosts: hosts,
-				Free: slices.ContainsFunc(hosts, func(h string) bool { return free[h] })}
+				Free: slices.ContainsFunc(runners, func(t *takes) bool {
+					return t.job(tags) && slices.Contains(hosts, t.host) && free[t.host] && !full[[2]string{t.host, t.name}]
+				})}
 			if j.MR != nil {
 				g.Title, g.MR = j.MR.Title, j.MR.IID
 			}
