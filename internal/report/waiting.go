@@ -42,6 +42,8 @@ type WaitingPage struct {
 	Waiting, Stuck int     // jobs
 	Partial        bool    // not every job was read
 	Capped         bool    // not every active project was asked
+	Limited        bool    // ui_projects hides other teams' jobs
+	Others         int     // of theirs, how many wait for a runner
 	Groups         []waitingGroup
 }
 
@@ -113,8 +115,8 @@ func servers(all []*takes, project string, tags []string) []string {
 
 // Waiting builds the list from GitLab's last answer. on says the server has a token, known whether a pipeline is one
 // Silo lists.
-func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[string]Live, now time.Time, gitlab string, told Told, known func(pipeline int64) bool) WaitingPage {
-	pg := WaitingPage{On: on, Error: asked, AskedS: -1, Groups: []waitingGroup{}}
+func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[string]Live, now time.Time, gitlab string, told Told, known func(pipeline int64) bool, own *Own) WaitingPage {
+	pg := WaitingPage{On: on, Error: asked, AskedS: -1, Limited: own != nil, Groups: []waitingGroup{}}
 	if !q.At.IsZero() {
 		pg.AskedS = max(0, now.Sub(q.At).Seconds())
 	}
@@ -148,6 +150,14 @@ func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[stri
 		tags := slices.Clone(j.Tags)
 		slices.Sort(tags)
 		var hosts []string
+		// Another team's job is only a place in the line: counted ahead of others, never listed.
+		if !own.Shows(j.Project) {
+			if !j.Stuck {
+				pg.Others++
+				before = append(before, servers(runners, j.Project, tags))
+			}
+			continue
+		}
 		if j.Stuck {
 			pg.Stuck++
 		} else {

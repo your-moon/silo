@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import { dur, plural, split } from "../format";
+import { dur, plural, split, jobRef } from "../format";
 import type { Server, WaitingPage } from "../types";
 import { headline, unknown } from "../waiting";
 import { inLine } from "./Live";
@@ -19,10 +19,12 @@ export function Status(props: { of: Server[]; tick: number; waiting?: WaitingPag
   const listed = () => (headline(props.waiting) ? props.waiting : undefined);
   const counted = () => (props.waiting?.Known ? 0 : line());
   const late = () => !!listed() || counted() > 0;
+  /** Other teams' jobs in line: not listed, but "nobody waiting" would be untrue. */
+  const others = () => (props.waiting?.Known ? props.waiting.Others : 0);
   const say = () => {
     if (listed()) return headline(props.waiting);
     if (counted()) return `${plural(counted(), "job")} waiting${shown().length > 1 ? ` for ${full().length === 1 ? full()[0] : `${full().length} servers`}` : ""}`;
-    if (!free() && jobs().length) return "All busy, nobody waiting";
+    if (!free() && jobs().length) return others() ? "All busy" : "All busy, nobody waiting";
     const one = shown().length === 1 ? shown()[0]!.Host : "";
     if (!jobs().length) return one ? `${one} is free` : "All servers are free";
     return `${plural(free(), "slot")} free${one ? ` on ${one}` : ""}`;
@@ -30,6 +32,7 @@ export function Status(props: { of: Server[]; tick: number; waiting?: WaitingPag
   const next = () => {
     if (!shown().length) return "No server has reported in the last few minutes.";
     const behind = listed() ? listed()!.Waiting > 0 : counted() > 0;
+    if (!free() && others()) return "A new job goes to the end of the line, behind other teams' jobs.";
     if (!free()) return behind ? "A new job goes to the end of the line." : "A new job starts when one of these ends.";
     if (behind) return listed() ? `${plural(free(), "slot")} free, but not for every job.` : "The other servers have free slots.";
     return shown().length === 1 ? "A job for this server starts right away." : "A new job starts right away.";
@@ -43,7 +46,7 @@ export function Status(props: { of: Server[]; tick: number; waiting?: WaitingPag
             <For each={jobs().slice(0, SHOWN)}>
               {(j) => (
                 <li>
-                  <a href={j.PipelineID ? `/?open=${j.PipelineID}` : undefined} title={`Job #${j.ID} on ${j.host}`}><i /><b>{split(j.Project)[0] || `#${j.ID}`}</b><span>{j.Name}</span><time>{dur(j.RunS + props.tick)}</time></a>
+                  <a href={j.PipelineID ? `/?open=${j.PipelineID}` : undefined} title={`Job ${jobRef(j.ID)} on ${j.host}`}><i /><b>{split(j.Project)[0] || jobRef(j.ID)}</b><span>{j.Name}</span><time>{dur(j.RunS + props.tick)}</time></a>
                 </li>
               )}
             </For>

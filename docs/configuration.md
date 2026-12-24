@@ -144,6 +144,7 @@ The pool server's file. Beside the keys below, `defaults`, each group and each h
 
 | key | meaning |
 | --- | --- |
+| `ui_projects` | GitLab groups and projects the web app may name, e.g. `[group-a, group-b/service]`. An entry matches that path and everything below it, on whole segments, in any case. Empty or missing: everything is shown. Other teams' jobs still take slots and places in line, without a name; their disk data shows as sizes without a name. A project whose path is not known counts as another team's. It covers the web app and `/api/v1/ui/`, not `/api/v1/hosts`, `/metrics` or alerts. |
 | `gitlab_url` | The GitLab that job tokens are verified against (`GET <gitlab_url>/api/v4/job`). It must be an `http://` or `https://` URL. Without it every `silo memo` lookup misses and every record or build cache write is refused. Project ids on the pages also link to it. With `silo serve --gitlab-token-file` it is also asked, over https only, about the pipelines the runners took jobs of. |
 | `runner_pools` | Map of pool name to a list of runner names (the `runner_name` the runner journal logs). The CI speed section compares job times only inside a pool. A runner may be in one pool only. |
 | `defaults` | `silo.yaml` keys for every host. A host the file does not name gets `defaults` with `mode` forced to `observe`. |

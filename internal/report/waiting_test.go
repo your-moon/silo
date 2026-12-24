@@ -39,7 +39,7 @@ func TestWaitingJobsAreGroupedAndSayWhatTheyWaitFor(t *testing.T) {
 	q.Jobs[2].MR = &gl.MR{IID: 12, Title: "Login error on top"}
 	lives := map[string]Live{"ci-1": {Fresh: true}, "ci-2": {Fresh: true}}
 	ask := func(q gl.Queue) WaitingPage {
-		return Waiting(q, "", true, hd, lives, now, "https://gitlab.example.com", told, func(id int64) bool { return id == 100 })
+		return Waiting(q, "", true, hd, lives, now, "https://gitlab.example.com", told, func(id int64) bool { return id == 100 }, nil)
 	}
 	pg := ask(q)
 	if !pg.Known || pg.Waiting != 5 || pg.Stuck != 1 || pg.AskedS != 60 || len(pg.Groups) != 5 {

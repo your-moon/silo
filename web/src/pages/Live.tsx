@@ -1,5 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
-import { ago, dur, split, time } from "../format";
+import { ago, dur, split, time, jobRef } from "../format";
 import { rows } from "../timeline";
 import type { Recent, Server } from "../types";
 
@@ -33,7 +33,7 @@ export function Tracks(props: { s: Server; now: number; size?: "mid" | "thin"; o
                   return (
                     <a class="tape" data-is={j.Running ? "running" : j.Failed ? "failed" : j.Canceled ? "canceled" : undefined} data-over={props.over?.j.ID === j.ID || undefined}
                       href={j.PipelineID ? `/?open=${j.PipelineID}` : undefined} style={{ left: `${left()}%`, width: `${w()}%` }} onPointerEnter={() => props.point(at)} onFocus={() => props.point(at)}
-                      aria-label={`${j.Project} ${j.Name || `#${j.ID}`}, ${dur(j.To - j.From)}`}>
+                      aria-label={`${j.Project} ${j.Name || jobRef(j.ID)}, ${dur(j.To - j.From)}`}>
                       <Show when={w() > 7}><span><b>{split(j.Project)[0]}</b><Show when={w() > 14}> {j.Name}</Show></span></Show>
                     </a>
                   );

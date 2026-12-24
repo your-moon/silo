@@ -61,6 +61,10 @@ export function names(jobs: string[]): string {
 /** Why the names are missing, "" when they are not. */
 export function unknown(w: WaitingPage | undefined): string {
   if (!w || w.Known) return "";
+  return why(w) + (w.Limited ? " The count includes other teams' jobs." : "");
+}
+
+function why(w: WaitingPage): string {
   if (!w.On) return "Which jobs they are is not known: Silo has no GitLab token.";
   return `Which jobs they are is not known: ${w.Error || "GitLab has not answered yet"}.`;
 }

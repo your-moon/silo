@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `ui_projects` in `fleet.yaml`: the web app names only the listed groups and projects. Other teams' jobs still show as
+  taken slots, without a name.
 - With a GitLab token the first page lists which jobs wait, a row per pipeline, and what each waits for: a free slot on
   a named server, or a runner that does not exist ("No runner takes jobs tagged light. This will never start."). Silo
   asks GitLab about every project the token sees that had activity in the last 48 hours.

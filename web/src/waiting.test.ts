@@ -6,7 +6,7 @@ const group = (PipelineID: number, more: Partial<WaitingGroup> = {}): WaitingGro
   Key: `${PipelineID}`, Project: "acme/api", PipelineID, Title: "main", MR: 0, By: "", Link: "", Known: false, Stuck: false, Tags: ["docker"], Jobs: ["test"], SinceS: 60,
   Hosts: ["ci-1"], Free: false, Ahead: 0, ...more,
 });
-const page = (more: Partial<WaitingPage>): WaitingPage => ({ Known: true, On: true, Error: "", AskedS: 5, Waiting: 0, Stuck: 0, Partial: false, Capped: false, Groups: [], ...more });
+const page = (more: Partial<WaitingPage>): WaitingPage => ({ Known: true, On: true, Error: "", AskedS: 5, Waiting: 0, Stuck: 0, Partial: false, Capped: false, Limited: false, Others: 0, Groups: [], ...more });
 
 test("the headline counts the list, stuck jobs apart", () => {
   expect(headline(page({ Waiting: 24, Stuck: 3 }))).toBe("24 jobs waiting, 3 will never start");
@@ -55,5 +55,6 @@ test("job names are short", () => {
 test("missing names say why", () => {
   expect(unknown(page({}))).toBe("");
   expect(unknown(page({ Known: false, On: false }))).toContain("no GitLab token");
+  expect(unknown(page({ Known: false, Limited: true }))).toContain("includes other teams' jobs");
   expect(unknown(page({ Known: false, Error: "GitLab answered 502" }))).toBe("Which jobs they are is not known: GitLab answered 502.");
 });

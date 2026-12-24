@@ -3,7 +3,7 @@ type List<T> = T[] | null;
 
 export type Fresh = { ReadS: number; Late: List<{ Host: string; S: number }> };
 export type Tone = "ok" | "warning" | "danger";
-export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string };
+export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string; Limited: boolean };
 
 export type Seg = { Kind: "run" | "wait" | "idle"; S: number };
 export type Job = {
@@ -132,5 +132,5 @@ export type WaitingGroup = {
   Tags: List<string>; Jobs: string[]; SinceS: number; Hosts: List<string>; Free: boolean; Ahead: number;
 };
 export type WaitingPage = {
-  Known: boolean; On: boolean; Error: string; AskedS: number; Waiting: number; Stuck: number; Partial: boolean; Capped: boolean; Groups: WaitingGroup[];
+  Known: boolean; On: boolean; Error: string; AskedS: number; Waiting: number; Stuck: number; Partial: boolean; Capped: boolean; Limited: boolean; Others: number; Groups: WaitingGroup[];
 };

@@ -54,3 +54,6 @@ export function size(b: number): string {
   while (b >= 1024 && i < u.length - 1) (b /= 1024), i++;
   return `${b >= 100 || i < 2 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
 }
+
+/** "#12", nothing for another team's job: its id is made up. */
+export const jobRef = (id: number) => (id > 0 ? `#${id}` : "");

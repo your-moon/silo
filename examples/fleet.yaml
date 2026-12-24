@@ -14,6 +14,10 @@
 # Without it every memo lookup misses and every record is refused.
 gitlab_url: https://gitlab.example.com
 
+# ui_projects (fleet level): the GitLab groups and projects the web app may name, on whole path segments, any case.
+# Other teams' jobs still show as taken slots, without a name. Leave it out to show everything.
+# ui_projects: [group-a, group-b/service]
+
 # runner_pools (fleet level): runners that accept the same jobs, by runner_name as the runner journal logs it
 # (the Runner tokens table on the pool page lists the live names). The CI speed section compares job times
 # only inside a pool, and flags a project "cold" only against a host running a runner of the same pool.

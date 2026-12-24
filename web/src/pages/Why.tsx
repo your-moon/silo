@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { dur, plural, split, time, when } from "../format";
+import { dur, plural, split, time, when, jobRef } from "../format";
 import { rows, trace } from "../timeline";
 import type { Holder, Pipeline, PipelineDetail, Point, Wait } from "../types";
 import { Choice } from "../ui";
@@ -40,7 +40,7 @@ export function WhyWaited(props: { of: Wait[]; name?: (id: number) => string }) 
                       const width = () => (100 * (h.To - h.From)) / w().S;
                       return (
                         <a href={h.PipelineID ? `/?open=${h.PipelineID}` : undefined} data-same={h.Same || undefined} data-over={over()?.ID === h.ID || undefined} style={{ left: `${(100 * h.From) / w().S}%`, width: `${width()}%` }}
-                          title={`${h.Project} ${h.Name || `#${h.ID}`}, ${dur(h.HeldS)}`} onPointerEnter={() => setOver(h)} onFocus={() => setOver(h)}>
+                          title={`${h.Project} ${h.Name || jobRef(h.ID)}, ${dur(h.HeldS)}`} onPointerEnter={() => setOver(h)} onFocus={() => setOver(h)}>
                           <Show when={width() > 14}><span>{split(h.Project)[0]}</span></Show>
                         </a>
                       );
@@ -56,7 +56,7 @@ export function WhyWaited(props: { of: Wait[]; name?: (id: number) => string }) 
           <For each={held().slice(0, LISTED)}>
             {(h) => (
               <li data-over={over()?.ID === h.ID || undefined}>
-                <a href={h.PipelineID ? `/?open=${h.PipelineID}` : h.Link || undefined}><b>{split(h.Project)[0]}</b> <span>{h.Name || `#${h.ID}`}</span></a>
+                <a href={h.PipelineID ? `/?open=${h.PipelineID}` : h.Link || undefined}><b>{split(h.Project)[0]}</b> <span>{h.Name || jobRef(h.ID)}</span></a>
                 <span>{h.Same ? "same pipeline" : h.Status === "success" ? "" : h.Status}</span>
                 <b>{dur(h.HeldS)}</b>
               </li>
