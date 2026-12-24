@@ -107,7 +107,8 @@ See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/archite
 ## Why is my pipeline slow?
 
 The pool server's first page answers that for a developer: how long each pipeline waited for a runner, how long it
-ran, which jobs held the slots it waited for, and whether the server was short of CPU, memory or disk.
+ran, which jobs held the slots it waited for, and whether the server was short of CPU, memory or disk. With a
+read-only GitLab token it also lists [which jobs wait now](docs/concepts.md#which-jobs-wait) and what for.
 
 ![The pipelines page: one change opened, with the reason it took long and its jobs on a time axis](docs/images/pipelines.png)
 

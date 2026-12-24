@@ -126,3 +126,11 @@ export type Server = {
   Disks: List<{ Mount: string; Used: number; Size: number; Free: number; Pct: number }>; Points: List<Point>; Since: string | null; Notes: List<string>;
 };
 export type ServersPage = { Servers: Server[]; Hours: number; From: string; To: string };
+/** The jobs of one pipeline that wait for the same reason. */
+export type WaitingGroup = {
+  Key: string; Project: string; PipelineID: number; Title: string; MR: number; By: string; Link: string; Known: boolean; Stuck: boolean;
+  Tags: List<string>; Jobs: string[]; SinceS: number; Hosts: List<string>; Free: boolean; Ahead: number;
+};
+export type WaitingPage = {
+  Known: boolean; On: boolean; Error: string; AskedS: number; Waiting: number; Stuck: number; Partial: boolean; Capped: boolean; Groups: WaitingGroup[];
+};

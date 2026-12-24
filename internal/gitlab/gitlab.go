@@ -92,6 +92,9 @@ type Reader struct {
 	known  map[string]Info
 	err    string
 	left   int
+
+	queue    Queue
+	queueErr string
 }
 
 // New reads the answers of an earlier run back from path.
@@ -140,6 +143,7 @@ func (r *Reader) State() (err string, left int) {
 
 // Run asks until ctx ends. After an error it waits longer each time.
 func (r *Reader) Run(ctx context.Context) {
+	go r.runQueue(ctx)
 	pause := every
 	for {
 		if err := r.Round(ctx); err != nil {
@@ -371,6 +375,10 @@ func (r *Reader) get(ctx context.Context, at, token string, into any) (http.Head
 	if err != nil {
 		return nil, err
 	}
+	return r.send(req, token, into)
+}
+
+func (r *Reader) send(req *http.Request, token string, into any) (http.Header, error) {
 	req.Header.Set("PRIVATE-TOKEN", token)
 	req.Header.Set("User-Agent", "silo")
 	resp, err := r.client.Do(req)

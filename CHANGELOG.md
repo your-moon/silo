@@ -8,6 +8,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- With a GitLab token the first page lists which jobs wait, a row per pipeline, and what each waits for: a free slot on
+  a named server, or a runner that does not exist ("No runner takes jobs tagged light. This will never start."). Silo
+  asks GitLab about every project the token sees that had activity in the last 48 hours.
 - `silo serve --gitlab-token-file`: with a read-only GitLab token (`read_api`) the pipelines of one merge request, and
   the one after its merge, are one line under its title, with branch, job names and the result GitLab gives. A commit
   that ran in two pipelines at the same time is named, with the slot time the copies took.

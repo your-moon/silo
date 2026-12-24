@@ -73,10 +73,20 @@ What you must do:
 
 ## The GitLab reading token
 
-`silo serve --gitlab-token-file FILE` is optional. Without it Silo asks GitLab nothing about pipelines.
+`silo serve --gitlab-token-file FILE` is optional. Without it Silo asks GitLab nothing about pipelines or jobs.
+
+With it Silo asks for:
+
+- each pipeline its runners took a job of, with its jobs and merge request (REST);
+- the projects with activity in the last 48 hours (REST);
+- the `pending` jobs of those projects, with their tags, pipeline, merge request title and the display name of who
+  started it (GraphQL, [which jobs wait](concepts.md#which-jobs-wait)).
+
+**Every project the token can see is included**, also one whose jobs never reached your runners.
 
 - **Give it `read_api` and nothing more**, best as a token of a bot user or a group that sees only the projects your
-  runners serve. Silo sends `GET` requests only, to `gitlab_url`, over https (or to localhost), and follows no redirect.
+  runners serve. Silo only reads: `GET` requests, and GraphQL queries, which GitLab takes as a `POST` to
+  `/api/graphql`. It sends them to `gitlab_url` only, over https (or to localhost), and follows no redirect.
 - Keep the file at mode 0640 root:silo. On a host whose CI jobs may use Docker, a job can read any file of that host:
   run the pool server on another machine, or accept that such a job can read what the token can.
 - The answers are kept in `DATA/gitlab.json`: titles of merge requests and commits, branches, job names, results, and

@@ -32,6 +32,7 @@ func (s *Server) registerUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ui/pipelines/{id}", s.uiPipeline)
 	mux.HandleFunc("GET /api/v1/ui/servers", s.uiServers)
 	mux.HandleFunc("GET /api/v1/ui/queue", s.uiQueue)
+	mux.HandleFunc("GET /api/v1/ui/waiting", s.uiWaiting)
 	mux.HandleFunc("GET /api/v1/ui/jobs", s.uiJobs)
 	mux.HandleFunc("GET /api/v1/ui/hosts", s.uiHosts)
 	mux.HandleFunc("GET /api/v1/ui/hosts/{host}", s.uiHost)
@@ -126,6 +127,17 @@ func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiQueue(w http.ResponseWriter, r *http.Request) {
 	writeUI(w, report.QueueView(s.current().ci, s.Now()))
+}
+
+// uiWaiting is which jobs no runner has taken yet, as GitLab said a moment ago.
+func (s *Server) uiWaiting(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
+	listed := map[int64]bool{}
+	for _, p := range s.allPipelines(v) {
+		listed[p.ID] = true
+	}
+	q, asked := s.GitLab.Waiting()
+	writeUI(w, report.Waiting(q, asked, s.GitLab != nil, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.told, func(id int64) bool { return listed[id] }))
 }
 
 func (s *Server) uiJobs(w http.ResponseWriter, r *http.Request) {
