@@ -13,7 +13,7 @@ import (
 var dist embed.FS
 
 // csp lets a page run and load only what this server sends. Styles may be inline: bar widths are style attributes.
-const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'"
+const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'"
 
 // Page sends the app's one page with the given status; the app reads the address to know what to show.
 func Page(w http.ResponseWriter, status int) {

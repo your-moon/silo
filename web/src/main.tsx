@@ -11,12 +11,9 @@ import Pipelines from "./pages/Pipelines";
 import Queue from "./pages/Queue";
 import { path } from "./router";
 import type { Nav } from "./types";
+import { Icon } from "./ui";
 
 const HOSTS = 12; // more than this and the sidebar points at the hosts page
-
-const Icon = (props: { children: JSX.Element }) => (
-  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{props.children}</svg>
-);
 
 function App() {
   const nav = live<Nav>(() => "/api/v1/ui/nav", "Name");
@@ -44,6 +41,7 @@ function App() {
         </nav>
         <Show when={nav.v?.Hosts?.length}>
           <nav class="hosts" aria-label="Hosts">
+            <p class="cap">Hosts</p>
             <For each={nav.v!.Hosts!.slice(0, HOSTS)}>
               {(h) => (
                 <a href={`/hosts/${encodeURIComponent(h.Name)}`} aria-current={host() === h.Name ? "page" : undefined}>
@@ -54,10 +52,10 @@ function App() {
             <Show when={nav.v!.Hosts!.length > HOSTS}><a href="/hosts"><span>{nav.v!.Hosts!.length - HOSTS} more</span></a></Show>
           </nav>
         </Show>
-        <p class="foot">Read only: cleanup runs on the hosts.<Show when={nav.v?.Version}><br />silo {nav.v!.Version}</Show></p>
+        <p class="foot"><Show when={nav.v?.Version}>silo {nav.v!.Version}</Show></p>
       </div>
       <main>
-        <Switch fallback={<div class="inner"><h1>Page not found</h1><p class="empty"><a href="/">Go to Pipelines</a></p></div>}>
+        <Switch fallback={<div class="inner"><h2>Page not found</h2><p class="empty"><a href="/">Go to Pipelines</a></p></div>}>
           <Match when={path() === "/"}><Pipelines /></Match>
           <Match when={path() === "/queue"}><Queue /></Match>
           <Match when={path() === "/jobs"}><JobTimes /></Match>

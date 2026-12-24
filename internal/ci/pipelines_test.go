@@ -63,6 +63,30 @@ func TestPipelinesWithoutARecordedWaitSaySo(t *testing.T) {
 	}
 }
 
+func TestActivitySplitsAJobBetweenTheHoursItSpans(t *testing.T) {
+	now := time.Date(2026, 3, 2, 12, 30, 0, 0, time.UTC)
+	job := func(end time.Time, run, wait time.Duration) jobs.Job {
+		return jobs.Job{ID: end.Unix(), Time: end, DurationS: run.Seconds(), QueueKnown: true, QueueS: wait.Seconds()}
+	}
+	hs := Activity([]HostData{{Name: "ci-1", Jobs: []jobs.Job{
+		job(now, 40*time.Minute, 20*time.Minute),          // queued 11:30, ran 11:50 to 12:30
+		job(Hour0(now).Add(10*time.Minute), time.Hour, 0), // started before the week: only its end counts
+		job(Hour0(now).Add(-time.Hour), time.Minute, 0),   // before the week
+	}}}, now)
+	if len(hs) != WeekHours {
+		t.Fatalf("%d hours", len(hs))
+	}
+	if a := hs[WeekHours-2]; a.WaitS != 20*60 || a.RunS != 10*60 || a.Jobs != 1 {
+		t.Errorf("11:00: %+v", a)
+	}
+	if a := hs[WeekHours-1]; a.WaitS != 0 || a.RunS != 30*60 || a.Jobs != 0 {
+		t.Errorf("12:00: %+v", a)
+	}
+	if hs[0].RunS != 10*60 || hs[0].Jobs != 0 {
+		t.Errorf("first hour: %+v", hs[0])
+	}
+}
+
 func TestQueueRanksRunnersByTotalWait(t *testing.T) {
 	unknown := pj(9, 51, "big", 0, 0, 1)
 	unknown.QueueKnown = false
@@ -80,7 +104,7 @@ func TestQueueRanksRunnersByTotalWait(t *testing.T) {
 	for _, h := range rs[0].Hours {
 		hourly += h.Jobs
 	}
-	if len(rs[0].Hours) != QueueHours || hourly != 3 {
+	if len(rs[0].Hours) != WeekHours || hourly != 3 {
 		t.Errorf("%d hours holding %d jobs", len(rs[0].Hours), hourly)
 	}
 	if len(ps) != 1 || ps[0].Runner != "big" || ps[0].Host != "ci-1" || ps[0].TotalS != 14*60 {

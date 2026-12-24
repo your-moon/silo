@@ -21,3 +21,28 @@ export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} $
 
 const clock = new Intl.DateTimeFormat("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 export const when = (t: string | number | Date) => clock.format(new Date(t));
+
+const day = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" });
+const hhmm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+export const time = (t: string | number | Date) => hhmm.format(new Date(t));
+
+/** "Today", "Yesterday" or "Mon 21 Dec". */
+export function dayName(t: string | number | Date, now = new Date()): string {
+  const d = new Date(t);
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400_000);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday" : day.format(d).replace(",", "");
+}
+/** A day's name in two parts, so a narrow place can show the first alone. */
+export function dayParts(name: string): [string, string] {
+  if (name === "Yesterday") return ["Yest", "erday"];
+  const i = name.indexOf(" ");
+  return i < 0 ? [name, ""] : [name.slice(0, i), name.slice(i)];
+}
+/** An hour on the clock: "Mon 21 Dec, 14:00". */
+export const hourName = (t: string | number | Date) => `${dayName(t)}, ${time(t)}`;
+
+/** "group/sub/app" as the part that names it and the part that says where it is. */
+export function split(project: string): [name: string, group: string] {
+  const i = project.lastIndexOf("/");
+  return i < 0 ? [project, ""] : [project.slice(i + 1), project.slice(0, i)];
+}

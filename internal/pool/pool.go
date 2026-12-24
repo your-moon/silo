@@ -414,6 +414,7 @@ type fleetView struct {
 
 	pipeOnce  sync.Once
 	pipelines []ci.Pipeline // of the last ci.Window, newest first: built when first asked for
+	activity  []ci.ActivityHour
 }
 
 type jobsEntry struct {

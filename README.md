@@ -111,7 +111,9 @@ ran, and which runner it waited for.
 
 ![The pipelines page: one pipeline opened, its jobs drawn as waiting and running time](docs/images/pipelines.png)
 
-The Queue page shows which runners jobs wait for and at what hour. The numbers come from the runners' own journals; no
+![The queue page: a square per hour, stronger the longer jobs waited](docs/images/queue.png)
+
+The Queue page shows at what hours jobs wait for each runner, and whose jobs they are. The numbers come from the runners' own journals; no
 GitLab token is needed. See [the pages](docs/concepts.md#the-pages).
 
 ## Documentation

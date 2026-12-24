@@ -12,7 +12,7 @@ addEventListener("popstate", read);
 export function go(href: string) {
   history.pushState(null, "", href);
   read();
-  scrollTo(0, 0);
+  document.querySelector("main")?.scrollTo(0, 0);
 }
 
 /** Changes the query of this page. Typing in a filter replaces the entry; opening something adds one, so Back closes it. */

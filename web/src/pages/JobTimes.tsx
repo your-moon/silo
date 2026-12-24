@@ -1,14 +1,14 @@
 import { For, Show } from "solid-js";
 import { live } from "../api";
 import { dur, num } from "../format";
-import type { JobTimesPage } from "../types";
+import type { JobTimesPage, RunnerLine } from "../types";
 import { Name, Page, Section, Table } from "../ui";
 
 export default function JobTimes() {
   const data = live<JobTimesPage>(() => "/api/v1/ui/jobs");
   const v = () => data.v!;
   return (
-    <Page title="Job times" data={data} sub="How long jobs run on each runner, over the last 7 days.">
+    <Page title="Job times" data={data}>
       <Show when={v().Any} fallback={<p class="empty">No finished job on record yet. Jobs appear once a host with a gitlab-runner journal has been scanned.</p>}>
         <Show when={v().Slow?.length}>
           <Section id="slow" title="Slower than the rest of its pool">
@@ -16,30 +16,37 @@ export default function JobTimes() {
           </Section>
         </Show>
         <Show when={v().Projects?.length}>
-          <Section id="times" title="Per project, by runner pool"
-            lede="Times are of the jobs that passed. Runners are compared only inside a pool: runners that accept the same jobs, from runner_pools in fleet.yaml. The dot is p50, the line runs to p90, and all rows share one log scale.">
-            <Table heads={["Runner", "Host", "Jobs>", "Failed>", "p50>", "p90>", "p50 to p90"]}>
+          <Section id="times" title="How long jobs run"
+            lede="Jobs that passed, over the last 7 days. The dot is the typical time, the line runs to what the slowest tenth took.">
+            <Table heads={["Project", "Runner", "Jobs>", "Failed>", "Typical>", "Slowest tenth>", ""]}>
               <For each={v().Projects}>
                 {(p) => (
                   <tbody>
-                    <tr class="group">
-                      <td colspan="2" class="main"><Name href={p.Link}>{p.Project}</Name></td>
-                      <td class="n main">{num(p.Jobs)}</td><td class="n main" classList={{ warn: p.Failed > 0 }}>{num(p.Failed)}</td><td colspan="3" />
-                    </tr>
-                    <For each={p.Pools}>
-                      {(pool) => (
-                        <For each={pool.Lines}>
-                          {(l, i) => (
-                            <tr class="runner" data-slow={l.Slow || undefined}>
-                              <td>{l.Runner}<Show when={i() === 0}><small>{pool.Heading}</small></Show></td><td class="q nw">{l.Host}</td>
-                              <td class="n q">{num(l.Jobs)}</td><td class={`n ${l.Failed ? "warn" : "q"}`}>{num(l.Failed)}</td>
-                              <td class="n">{l.HasDur ? dur(l.P50S) : "-"}</td><td class="n q">{l.HasDur ? dur(l.P90S) : "-"}</td>
-                              <td style={{ width: "26%" }}><Show when={l.HasDur}><span class="range" aria-hidden="true"><i style={{ left: `${l.Left}%`, width: `${l.Width}%` }} /><b style={{ left: `${l.Left}%` }} /></span></Show></td>
-                            </tr>
-                          )}
-                        </For>
+                    <Show when={only(p)} fallback={<>
+                      <tr class="group">
+                        <td colspan="2" class="main"><Name href={p.Link}>{p.Project}</Name></td>
+                        <td class="n main">{num(p.Jobs)}</td><td class="n main" classList={{ warn: p.Failed > 0 }}>{num(p.Failed)}</td><td colspan="3" />
+                      </tr>
+                      <For each={p.Pools}>
+                        {(pool) => (
+                          <For each={pool.Lines}>
+                            {(l, i) => (
+                              <tr class="runner" data-slow={l.Slow || undefined}>
+                                <td>{l.Runner}<Show when={i() === 0}><small>{pool.Heading}</small></Show></td><td class="q nw">{l.Host}</td>
+                                <Times l={l} />
+                              </tr>
+                            )}
+                          </For>
+                        )}
+                      </For>
+                    </>}>
+                      {(l) => (
+                        <tr class="group">
+                          <td class="main"><Name href={p.Link}>{p.Project}</Name></td><td class="q nw">{l().Runner}</td>
+                          <Times l={l()} />
+                        </tr>
                       )}
-                    </For>
+                    </Show>
                     <tr class="end"><td colspan="7"><For each={p.Evicted}>{(e) => <small>{e}</small>}</For></td></tr>
                   </tbody>
                 )}
@@ -73,3 +80,19 @@ export default function JobTimes() {
     </Page>
   );
 }
+
+type Project = NonNullable<JobTimesPage["Projects"]>[number];
+
+/** The one runner a project used: it needs no rows of its own. */
+const only = (p: Project): RunnerLine | undefined => {
+  const lines = (p.Pools ?? []).flatMap((x) => x.Lines ?? []);
+  return lines.length === 1 ? lines[0] : undefined;
+};
+
+const Times = (props: { l: RunnerLine }) => (
+  <>
+    <td class="n q">{num(props.l.Jobs)}</td><td class={`n ${props.l.Failed ? "warn" : "q"}`}>{num(props.l.Failed)}</td>
+    <td class="n">{props.l.HasDur ? dur(props.l.P50S) : "-"}</td><td class="n q">{props.l.HasDur ? dur(props.l.P90S) : "-"}</td>
+    <td style={{ width: "26%" }}><Show when={props.l.HasDur}><span class="range" aria-hidden="true"><i style={{ left: `${props.l.Left}%`, width: `${props.l.Width}%` }} /><b style={{ left: `${props.l.Left}%` }} /></span></Show></td>
+  </>
+);

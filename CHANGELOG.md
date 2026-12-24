@@ -8,9 +8,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
-- A web app on the pool server that says why CI is slow. **Pipelines** splits each pipeline into waiting for a runner
-  and running, names the largest reason and draws its jobs on a time axis; **Queue** shows which runners jobs wait for
-  and at what hour. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
+- A web app on the pool server that says why CI is slow. **Pipelines** draws the hours of the week as waiting and
+  running time, splits each pipeline the same way, names the largest reason and draws its jobs on a time axis;
+  **Queue** shows at what hours jobs wait for each runner, and whose. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
   an older agent have none. Light and dark, and usable on a phone.
 - `GET /metrics` on `silo serve`: zero-dependency Prometheus text-format (0.0.4) metrics covering hosts, scan age,
   alerts, PSI I/O pressure, disk usage/headroom/growth/days-to-full, owner budgets, remote build cache counters,

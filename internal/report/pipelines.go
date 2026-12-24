@@ -24,6 +24,7 @@ type PipelineQuery struct {
 	Text string
 	Sort string
 	Open int64 // a pipeline to include whatever the rest says: a shared link must show what it points at
+	Hour int64 // unix time of an hour: only pipelines that waited or ran in it
 }
 
 type pipelineJobView struct {
@@ -61,7 +62,9 @@ type PipelinesPage struct {
 	Matching  int // how many the query matches; Pipelines holds the first MaxPipelines
 	Total     int
 	Projects  []projectCount
-	AnyWait   bool // some runner reported a wait: without one, no zero on the page means "did not wait"
+	From      time.Time         // the first of Hours
+	Hours     []ci.ActivityHour // all jobs of the week, whatever the query
+	AnyWait   bool              // some runner reported a wait: without one, no zero on the page means "did not wait"
 	Fresh     Freshness
 }
 
@@ -107,7 +110,7 @@ func gitlabPath(base, project, kind string, id int64) string {
 
 // PipelinesView picks and orders the pipelines a query asks for. all is newest first.
 func PipelinesView(all []ci.Pipeline, hd []ci.HostData, now time.Time, gitlab string, q PipelineQuery) PipelinesPage {
-	pg := PipelinesPage{Total: len(all), Fresh: freshness(hd, now), Pipelines: []pipelineView{}}
+	pg := PipelinesPage{From: ci.Hour0(now), Total: len(all), Fresh: freshness(hd, now), Pipelines: []pipelineView{}}
 	counts := map[string]int{}
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	id, _ := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64)
@@ -119,7 +122,7 @@ func PipelinesView(all []ci.Pipeline, hd []ci.HostData, now time.Time, gitlab st
 		if q.Open > 0 && p.ID == q.Open {
 			open = &all[i]
 		}
-		if matches(p, text, id) {
+		if matches(p, text, id) && inHour(p, q.Hour) {
 			hit = append(hit, p)
 		}
 	}
@@ -151,6 +154,21 @@ func PipelinesView(all []ci.Pipeline, hd []ci.HostData, now time.Time, gitlab st
 		pg.Pipelines = append([]pipelineView{pipelineOf(*open, gitlab)}, pg.Pipelines...)
 	}
 	return pg
+}
+
+// inHour tells whether one of p's jobs was queued or running in the hour that starts at unix time h.
+func inHour(p ci.Pipeline, h int64) bool {
+	if h <= 0 {
+		return true
+	}
+	from := time.Unix(h, 0)
+	to := from.Add(time.Hour)
+	for _, j := range p.Jobs {
+		if j.Queued.Before(to) && j.End.After(from) {
+			return true
+		}
+	}
+	return false
 }
 
 func matches(p ci.Pipeline, text string, id int64) bool {
@@ -195,7 +213,7 @@ type QueuePage struct {
 
 // QueueView builds the queue page.
 func QueueView(hd []ci.HostData, now time.Time) QueuePage {
-	pg := QueuePage{From: now.UTC().Truncate(time.Hour).Add(-(ci.QueueHours - 1) * time.Hour), Fresh: freshness(hd, now)}
+	pg := QueuePage{From: ci.Hour0(now), Fresh: freshness(hd, now)}
 	pg.Runners, pg.Projects = ci.Queue(hd, now, ci.Window)
 	for _, r := range pg.Runners {
 		pg.Jobs += r.Jobs

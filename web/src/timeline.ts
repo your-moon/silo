@@ -50,8 +50,7 @@ export function axis(segs: Seg[]): Axis {
   return { x, gaps, ticks };
 }
 
-/** The end of an axis from zero: the next round number of seconds at or above max. */
-export function niceMax(max: number): number {
-  for (const s of [5, 10, 20, 30, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200, 14400, 21600, 43200, 86400]) if (max <= s) return s;
-  return Math.ceil(max / 86400) * 86400;
+/** How strong a square of the queue's week is, 0.06 to 1: a wait of 10 s is hardly one, half an hour is as bad as it gets. */
+export function heat(s: number): number {
+  return s < 5 ? 0.06 : Math.min(1, 0.16 + 0.84 * (Math.log(Math.max(10, s) / 10) / Math.log(180)));
 }

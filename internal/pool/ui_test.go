@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,16 @@ func TestPipelinesAndQueueFromPushedJobs(t *testing.T) {
 	}
 	if ask("?q=web&open=50"); len(pg.Pipelines) != 2 || pg.Matching != 1 {
 		t.Errorf("a shared link must show the pipeline it names: %+v", pg)
+	}
+	// Pipeline 50 was queued 16 to 11 minutes ago and ran until 10 ago; 51 ran 5 minutes ago.
+	hour := func(minAgo int) string {
+		return strconv.FormatInt(now.Add(-time.Duration(minAgo)*time.Minute-time.Hour).Unix(), 10)
+	}
+	if ask("?hour=" + hour(8)); pg.Matching != 1 || pg.Pipelines[0].ID != 50 {
+		t.Errorf("the hour that ended 8 minutes ago held only pipeline 50: %+v", pg)
+	}
+	if ask("?hour=" + hour(17)); pg.Matching != 0 {
+		t.Errorf("nothing was queued or running yet: %+v", pg)
 	}
 	if _, body := get(t, ts, "/api/v1/ui/queue"); !strings.Contains(body, `"Runner":"big","Host":"ci-1","Jobs":2,"Known":2`) || !strings.Contains(body, `"TotalS":300`) {
 		t.Errorf("queue: %.500s", body)

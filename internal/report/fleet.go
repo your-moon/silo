@@ -335,7 +335,7 @@ func figures(rows []FleetRow, o FleetOpts, now time.Time) []figure {
 		out = append(out, figure{"Cleared, 7 days", units.Human(cleared), fmt.Sprintf("%d evictions", evictions)})
 	}
 	if jobs > 0 {
-		out = append(out, figure{"CI jobs, 7 days", fmt.Sprint(jobs), fmt.Sprintf("on %d hosts", len(o.CI))})
+		out = append(out, figure{"CI jobs, 7 days", fmt.Sprint(jobs), onHosts(len(o.CI))})
 	}
 	hits, saved := 0, 0.0
 	for _, m := range o.Memo {
@@ -388,4 +388,11 @@ func Caches(now time.Time, o FleetOpts) CachesPage {
 			Hits: fmt.Sprint(b.Hits), Misses: fmt.Sprint(b.Misses), Rate: fmt.Sprintf("%.0f%%", 100*b.HitRate()), Puts: fmt.Sprint(b.Puts), Rejected: fmt.Sprint(b.Rejected)})
 	}
 	return pg
+}
+
+func onHosts(n int) string {
+	if n == 1 {
+		return "on 1 host"
+	}
+	return fmt.Sprintf("on %d hosts", n)
 }

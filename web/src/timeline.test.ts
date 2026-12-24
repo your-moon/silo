@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { ago, dur } from "./format";
+import { ago, dayName, dur, split } from "./format";
 import { pick } from "./filter";
-import { axis, niceMax } from "./timeline";
+import { axis, heat } from "./timeline";
 import type { Alert, HostRow, Seg } from "./types";
 
 const seg = (Kind: Seg["Kind"], S: number): Seg => ({ Kind, S });
@@ -40,7 +40,6 @@ test("nothing to draw is not a crash", () => {
 test("durations", () => {
   expect([0, 8.4, 59.6, 60, 125, 3600, 3780, 86400, 100000].map(dur)).toEqual(["0s", "8s", "1m", "1m", "2m 5s", "1h", "1h 3m", "1d", "1d 3h"]);
   expect([5, 700, 7200, 200000].map(ago)).toEqual(["<1m", "11m", "2h", "2d"]);
-  expect([0.5, 61, 100000].map(niceMax)).toEqual([5, 120, 172800]);
 });
 
 test("the host filter combines group and name, and takes the alerts along", () => {
@@ -53,4 +52,21 @@ test("the host filter combines group and name, and takes the alerts along", () =
   expect(names("", "EDGE")).toEqual(["edge-1"]);
   expect(names("nope", "")).toEqual([]);
   expect(pick(rows, alerts, groups, "", "edge").alerts.map((a) => a.Host)).toEqual(["edge-1"]);
+});
+
+test("a square gets stronger with the wait and never leaves its range", () => {
+  const a = [0, 10, 60, 300, 1800, 99999].map(heat);
+  expect(a).toEqual([...a].sort((x, y) => x - y));
+  expect(a[0]).toBeGreaterThan(0);
+  expect(a[1]).toBeGreaterThan(a[0]!);
+  expect(a.slice(-2)).toEqual([1, 1]);
+});
+
+test("days are named from the reader's midnight", () => {
+  const now = new Date(2026, 2, 2, 0, 30);
+  expect(dayName(new Date(2026, 2, 2, 0, 10), now)).toBe("Today");
+  expect(dayName(new Date(2026, 2, 1, 23, 50), now)).toBe("Yesterday");
+  expect(dayName(new Date(2026, 1, 28, 12, 0), now)).toBe("Sat 28 Feb");
+  expect(split("acme/shop/api")).toEqual(["api", "acme/shop"]);
+  expect(split("project 12")).toEqual(["project 12", ""]);
 });

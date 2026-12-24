@@ -77,10 +77,15 @@ func (s *Server) uiNav(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	v.pipeOnce.Do(func() { v.pipelines = ci.Pipelines(v.ci, s.Now(), ci.Window) })
+	v.pipeOnce.Do(func() {
+		v.pipelines, v.activity = ci.Pipelines(v.ci, s.Now(), ci.Window), ci.Activity(v.ci, s.Now())
+	})
 	q := r.URL.Query()
 	open, _ := strconv.ParseInt(q.Get("open"), 10, 64)
-	writeUI(w, report.PipelinesView(v.pipelines, v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open}))
+	hour, _ := strconv.ParseInt(q.Get("hour"), 10, 64)
+	pg := report.PipelinesView(v.pipelines, v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open, Hour: hour})
+	pg.Hours = v.activity
+	writeUI(w, pg)
 }
 
 func (s *Server) uiQueue(w http.ResponseWriter, r *http.Request) {

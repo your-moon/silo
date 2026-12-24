@@ -1,32 +1,32 @@
 import { createEffect, For, type JSX, type ParentProps, Show } from "solid-js";
-import { ago } from "./format";
+import { ago, dayParts } from "./format";
 import type { Alert, Chart, Fresh, Meter, Tone } from "./types";
 
 type Live = { v?: object; error: () => string; busy: () => boolean };
 
-/** The frame of a page: title, what it is, controls; then the content once there is some. */
-export function Page(props: ParentProps<{ title: string; doc?: string; sub?: JSX.Element; controls?: JSX.Element; data: Live; missing?: string }>) {
+/** The frame of a page: a bar with its title and controls that stays put, then the content once there is some. */
+export function Page(props: ParentProps<{ title: string; doc?: string; sub?: JSX.Element; controls?: JSX.Element; wide?: boolean; data: Live; missing?: string }>) {
   createEffect(() => (document.title = `${props.doc ?? props.title} · Silo`));
   return (
-    <div class="inner" aria-busy={props.data.busy()}>
-      <header class="head">
-        <div>
-          <h1>{props.title}</h1>
-          <Show when={props.sub}><p>{props.sub}</p></Show>
-        </div>
-        {props.controls}
+    <>
+      <header class="bar-top">
+        <h1>{props.title}</h1>
+        <Show when={props.sub}><p>{props.sub}</p></Show>
+        <div class="bar-end">{props.controls}</div>
       </header>
-      <Show when={props.data.error()}>
-        {(e) => (
-          <p class="note" data-tone="danger" role="alert">
-            {e() === "404" ? (props.missing ?? "Not found.") : `${props.data.v ? "This is the last answer" : "Nothing to show yet"}: ${e()}. Trying again every 15 s.`}
-          </p>
-        )}
-      </Show>
-      <Show when={props.data.v} fallback={<Show when={!props.data.error()}><Skeleton /></Show>}>
-        {props.children}
-      </Show>
-    </div>
+      <div class={props.wide ? "wide" : "inner"} aria-busy={props.data.busy()}>
+        <Show when={props.data.error()}>
+          {(e) => (
+            <p class="note" data-tone="danger" role="alert">
+              {e() === "404" ? (props.missing ?? "Not found.") : `${props.data.v ? "This is the last answer" : "Nothing to show yet"}: ${e()}. Trying again every 15 s.`}
+            </p>
+          )}
+        </Show>
+        <Show when={props.data.v} fallback={<Show when={!props.data.error()}><Skeleton /></Show>}>
+          {props.children}
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -119,7 +119,30 @@ export const Choice = <T extends string>(props: { label: string; value: T; of: r
 
 /** How far behind the runners the page is: hosts are scanned every 15 minutes, so the newest jobs may not be here yet. */
 export const Lag = (props: { of: Fresh }) => (
-  <>
-    Runners last read {ago(props.of.ReadS)} ago<For each={props.of.Late}>{(l) => <>, <span class="warn">{l.Host} not for {ago(l.S)}</span></>}</For>.
-  </>
+  <span class="lag" data-late={props.of.Late?.length ? "" : undefined} title="Runner hosts are read every 15 minutes">
+    Updated {ago(props.of.ReadS)} ago<For each={props.of.Late}>{(l) => <>, <span class="warn">{l.Host} {ago(l.S)} ago</span></>}</For>
+  </span>
+);
+
+const ICONS = {
+  search: "M7 2.750a4.250 4.250 0 100 8.500 4.250 4.250 0 000-8.500M10.250 10.250l3.250 3.250",
+  up: "M4 10l4-4 4 4",
+  down: "M4 6l4 4 4-4",
+  close: "M4 4l8 8M12 4l-8 8",
+  out: "M6 3.500H3.500v9h9V10M9 3h4v4M13 3L7.500 8.500",
+};
+export const Icon = (props: { name?: keyof typeof ICONS; children?: JSX.Element }) => (
+  <svg class="ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {props.name ? <path d={ICONS[props.name]} /> : props.children}
+  </svg>
+);
+
+export const Day = (props: { name: string }) => <>{dayParts(props.name)[0]}<small>{dayParts(props.name)[1]}</small></>;
+
+/** Passed is the normal case and stays quiet; failed is filled and red. */
+export const State = (props: { failed: boolean }) => (
+  <svg class="state" data-failed={props.failed || undefined} viewBox="0 0 16 16" role="img" aria-label={props.failed ? "failed" : "passed"}>
+    <circle cx="8" cy="8" r={props.failed ? 7 : 6.250} />
+    <path d={props.failed ? "M5.700 5.700l4.600 4.600M10.300 5.700l-4.600 4.600" : "M5.300 8.200l1.900 1.900 3.600-4"} />
+  </svg>
 );

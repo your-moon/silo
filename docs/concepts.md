@@ -207,11 +207,13 @@ time by more than 5 minutes, the pages flag the clock.
 
 The pool server serves a small web app. It is read only: nothing on it can delete.
 
-- **Pipelines** (`/`): one line per pipeline that ended in the last 7 days, with the largest reason for its length
-  ("Waited 5m of 6m for ci-1-shared"). Open one for its jobs on a time axis. Search by project path, pipeline id or
-  job id; order by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be
-  shared.
-- **Queue** (`/queue`): the p90 wait per runner by the hour over 48 hours, then per runner and per project over 7 days.
+- **Pipelines** (`/`): the time all jobs waited and ran in every hour of the last 7 days, then one line per pipeline
+  that ended in them, all on one scale. Pick an hour to list the pipelines that waited or ran in it. Open a pipeline
+  for the reason it took as long as it did and its jobs on a time axis (`J` and `K` go to the next and the previous
+  one, `Esc` closes). Search by project path, pipeline id or job id (`/`); order by newest, slowest or longest wait.
+  The address keeps all of it, so a link to one pipeline can be shared.
+- **Queue** (`/queue`): one square per hour of the last 7 days for each runner, stronger the longer jobs waited (the
+  p90 wait: one job in ten waited longer), and the projects whose jobs waited most.
 - **Job times** (`/jobs`): run times per project and runner pool, skipped steps, the build cache.
 - **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
   pre-warmed base images, warm databases. "Cold" is flagged only when a host ran the project in the window through a

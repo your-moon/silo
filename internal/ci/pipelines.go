@@ -185,8 +185,52 @@ func (p Pipeline) why() string {
 	return fmt.Sprintf("Ran %s%s", Secs(p.RunS), wait)
 }
 
-// QueueHours is how far back the hourly queue strip goes.
-const QueueHours = 48
+// WeekHours is how far back the hourly views go.
+const WeekHours = 7 * 24
+
+// Hour0 is the first of the WeekHours hours that end with the running one.
+func Hour0(now time.Time) time.Time {
+	return now.UTC().Truncate(time.Hour).Add(-(WeekHours - 1) * time.Hour)
+}
+
+// ActivityHour is what all jobs together did in one hour. A job that spans hours is split between them.
+type ActivityHour struct {
+	WaitS, RunS float64
+	Jobs        int // that started in it
+}
+
+// Activity books the waiting and running time of every job into the hours of the week, oldest first.
+func Activity(hs []HostData, now time.Time) []ActivityHour {
+	out := make([]ActivityHour, WeekHours)
+	hour0 := Hour0(now)
+	book := func(from, to time.Time, add func(*ActivityHour, float64)) {
+		if from.Before(hour0) {
+			from = hour0
+		}
+		for from.Before(to) {
+			i := int(from.Sub(hour0) / time.Hour)
+			if i >= WeekHours {
+				return
+			}
+			end := hour0.Add(time.Duration(i+1) * time.Hour)
+			if to.Before(end) {
+				end = to
+			}
+			add(&out[i], end.Sub(from).Seconds())
+			from = end
+		}
+	}
+	for _, h := range hs {
+		for _, j := range h.Jobs {
+			book(j.Queued(), j.Start(), func(a *ActivityHour, s float64) { a.WaitS += s })
+			book(j.Start(), j.Time, func(a *ActivityHour, s float64) { a.RunS += s })
+			if d := j.Start().Sub(hour0); d >= 0 && d < WeekHours*time.Hour {
+				out[d/time.Hour].Jobs++
+			}
+		}
+	}
+	return out
+}
 
 // QueueHour is one hour of one runner's queue.
 type QueueHour struct {
@@ -201,7 +245,7 @@ type RunnerQueue struct {
 	P50S, P90S   float64 // wait
 	TotalS       float64
 	Peak         int         // most jobs it was seen running at the same time
-	Hours        []QueueHour // oldest first, QueueHours of them, the last one is running
+	Hours        []QueueHour // oldest first, WeekHours of them, the last one is running
 }
 
 // ProjectQueue is how long one project's jobs waited, on every runner together.
@@ -220,7 +264,7 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 	type racc struct {
 		q     RunnerQueue
 		waits []float64
-		hours [QueueHours][]float64
+		hours [WeekHours][]float64
 		spans [][2]time.Time
 	}
 	type pacc struct {
@@ -229,7 +273,7 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 		by    map[rkey]float64
 	}
 	rs, ps := map[rkey]*racc{}, map[string]*pacc{}
-	hour0 := now.UTC().Truncate(time.Hour).Add(-(QueueHours - 1) * time.Hour)
+	hour0 := Hour0(now)
 	for _, h := range hs {
 		for _, j := range h.Jobs {
 			if now.Sub(j.Time) > window {
@@ -258,7 +302,7 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 			p.q.TotalS += j.QueueS
 			p.by[rk] += j.QueueS
 			if d := j.Start().Sub(hour0); d >= 0 {
-				if i := int(d / time.Hour); i < QueueHours {
+				if i := int(d / time.Hour); i < WeekHours {
 					r.hours[i] = append(r.hours[i], j.QueueS)
 				}
 			}
@@ -269,7 +313,7 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 		r.q.Known = len(r.waits)
 		r.q.P50S, r.q.P90S = percentiles(r.waits)
 		r.q.Peak = peak(r.spans)
-		r.q.Hours = make([]QueueHour, QueueHours)
+		r.q.Hours = make([]QueueHour, WeekHours)
 		for i, w := range r.hours {
 			_, p90 := percentiles(w)
 			r.q.Hours[i] = QueueHour{Jobs: len(w), P90S: p90}

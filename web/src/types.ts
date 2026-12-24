@@ -16,7 +16,10 @@ export type Pipeline = {
 };
 export type PipelinesPage = {
   Pipelines: Pipeline[]; Matching: number; Total: number; Projects: List<{ Name: string; Pipelines: number }>; AnyWait: boolean; Fresh: Fresh;
+  From: string; Hours: List<Hour>;
 };
+/** What all jobs together did in one hour. */
+export type Hour = { WaitS: number; RunS: number; Jobs: number };
 
 export type RunnerQueue = {
   Runner: string; Host: string; Jobs: number; Known: number; P50S: number; P90S: number; TotalS: number; Peak: number;
