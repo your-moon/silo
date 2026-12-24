@@ -23,6 +23,7 @@ const (
 
 	StoreFile  = "jobs.json.gz"
 	CursorFile = "journal.cursor"
+	OpenFile   = "jobs.open.json" // jobs taken and not finished at the last read
 )
 
 // Store is a directory's job record: jobs.json.gz and, on a host that reads a journal, journal.cursor.
@@ -127,6 +128,47 @@ func (s Store) SetCursor(c string) error {
 	return writeAtomic(s.Dir, CursorFile, []byte(c+"\n"))
 }
 
+// loadOpen reads the jobs that were running at the last read. Losing the file loses their wait, nothing else.
+func (s Store) loadOpen(now time.Time) map[int64]Taken {
+	open := map[int64]Taken{}
+	b, err := os.ReadFile(filepath.Join(s.Dir, OpenFile))
+	if err != nil {
+		return open
+	}
+	var ts []Taken
+	if json.Unmarshal(b, &ts) != nil {
+		return open
+	}
+	for _, t := range ts {
+		if now.Sub(t.Time) < maxOpen {
+			open[t.ID] = t
+		}
+	}
+	return open
+}
+
+// maxOpen is how long a job may run before Silo stops expecting its end: a runner that was killed never logs one.
+const maxOpen = 48 * time.Hour
+
+func (s Store) saveOpen(open map[int64]Taken) error {
+	ts := make([]Taken, 0, len(open))
+	for _, t := range open {
+		ts = append(ts, t)
+	}
+	if len(ts) == 0 {
+		if err := os.Remove(filepath.Join(s.Dir, OpenFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	sort.Slice(ts, func(i, k int) bool { return ts[i].ID < ts[k].ID })
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(s.Dir, OpenFile, b)
+}
+
 func writeAtomic(dir, name string, b []byte) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -165,7 +207,7 @@ func Journalctl(ctx context.Context, args []string) ([]byte, string, error) {
 
 // Result of one Collect.
 type Result struct {
-	New  []Job  // jobs not on record before this read
+	New  []Job  // jobs not on record before this read, or on record without their wait
 	Note string // why nothing could be read ("" when the journal was read)
 }
 
@@ -192,7 +234,8 @@ func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, 
 		}
 		return Result{Note: "journalctl: " + err.Error()}, nil
 	}
-	found, next, perr := ParseJournal(bytes.NewReader(stdout))
+	open := s.loadOpen(now)
+	found, next, perr := ParseJournal(bytes.NewReader(stdout), open)
 	if perr != nil {
 		return Result{Note: "journal output unreadable: " + perr.Error()}, nil
 	}
@@ -201,18 +244,22 @@ func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, 
 		return Result{}, err
 	}
 	var fresh []Job
-	have := make(map[int64]bool, len(old))
+	have := make(map[int64]Job, len(old))
 	for _, j := range old {
-		have[j.ID] = true
+		have[j.ID] = j
 	}
 	for _, j := range found {
-		if !have[j.ID] {
-			have[j.ID] = true
+		// A job recorded by a version that did not read the wait gets it when the journal is read again.
+		if on, ok := have[j.ID]; !ok || j.QueueKnown && !on.QueueKnown {
+			have[j.ID] = j
 			fresh = append(fresh, j)
 		}
 	}
 	merged, _ := Merge(old, fresh, now)
 	if err := s.save(merged); err != nil {
+		return Result{}, err
+	}
+	if err := s.saveOpen(open); err != nil {
 		return Result{}, err
 	}
 	if err := s.SetCursor(next); err != nil {

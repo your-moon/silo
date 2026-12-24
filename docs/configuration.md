@@ -172,7 +172,7 @@ The POST body is JSON with `event` (`firing` or `resolved`), `host`, `key`, `lev
 and `time`. Each alert is sent once (state in `alerts-state.json` in the data directory, so a restart does not
 repeat it); when it stops firing a `resolved` message is sent. A POST has a 10 second timeout and is retried 3
 times (after 1, 3 and 9 seconds) on network errors, 5xx and 429. A webhook that fails a whole round is left alone
-for 5 minutes. Failures show on the fleet page (the webhook host only, never its path or token).
+for 5 minutes. Failures show on the Hosts page (the webhook host only, never its path or token).
 
 ```yaml
 alerts:

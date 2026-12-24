@@ -203,23 +203,48 @@ The server writes `received_at` into every snapshot when it arrives and ignores 
 host with a wrong clock is not shown stale or fresh by mistake. If a live push's scan time differs from the receive
 time by more than 5 minutes, the pages flag the clock.
 
-## The fleet page
+## The pages
 
-The top page is one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
-lowest days until full, then the lowest free space against the headroom, then the name. `/hosts/<host>` is one host
-with disks, alerts, owners against budget, top items, fastest growers, orphans and the plan.
-`/?group=NAME` and `/?q=text` filter by group and host name. `/healthz` and `/api/v1/hosts` are JSON.
+The pool server serves a small web app. It is read only: nothing on it can delete.
 
-Below the table, the "CI speed" section shows job times per project and runner pool, a warmth map (where each
-project's checkouts and caches are kept; "cold on X" is flagged only when X ran the project in the window through a
-runner that would keep that kind of cache, kept none, and another host in the same pool kept some), the same cache
-on several hosts, pre-warmed base images, skipped steps and the build cache. It never calls the GitLab API.
+- **Pipelines** (`/`): one line per pipeline that ended in the last 7 days, with the largest reason for its length
+  ("Waited 5m of 6m for ci-1-shared"). Open one for its jobs on a time axis. Search by project path, pipeline id or
+  job id; order by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be
+  shared.
+- **Queue** (`/queue`): the p90 wait per runner by the hour over 48 hours, then per runner and per project over 7 days.
+- **Job times** (`/jobs`): run times per project and runner pool, skipped steps, the build cache.
+- **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
+  pre-warmed base images, warm databases. "Cold" is flagged only when a host ran the project in the window through a
+  runner that would keep that kind of cache, kept none, and another host in the same pool kept some.
+- **Hosts** (`/hosts`): one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
+  lowest days until full, then the lowest free space against the headroom, then the name. `/hosts?group=NAME&q=text`
+  filters by group and host name. `/hosts/<host>` is one host with disks, alerts, owners against budget, top items,
+  fastest growers, orphans and the plan.
 
-Job durations come from the runner's journal: each scan reads new `Job succeeded` and `Job failed` lines of
-`journalctl -u gitlab-runner` and keeps them 30 days in `jobs.json.gz` (the scan unit has the `systemd-journal`
-group for this). Runner pools are declared in `fleet.yaml` (`runner_pools`); times are compared only inside one
-pool, and a "slower on X" note needs at least 10 passing jobs on both runners and a p50 at least twice and 10
-seconds above the other's.
+The app needs JavaScript and loads nothing from other servers. `silo report` writes the same view of one host as
+a single file without any script. `/healthz`, `/metrics` and `/api/v1/hosts` are for tools; the JSON under
+`/api/v1/ui/` is made for the app and may change with any release.
+
+### Waiting and running time
+
+A pipeline's clock is split so that every second counts once: *running* while at least one of its jobs ran, *waiting*
+while none ran and at least one was queued, *nothing to run* otherwise (a manual step, a later retry, or a job on a
+runner Silo does not see). Its length is running plus waiting. Two jobs that waited side by side count once.
+
+The wait of a job is what the runner logs when it takes the job (`time_in_queue_seconds`). What the pages cannot know:
+
+- A job shows after it ended and its host was scanned, so up to 15 minutes late. Jobs still queued are known to GitLab
+  only.
+- Jobs recorded by a Silo version that did not read the wait yet have none, and the pages say "not recorded" for them.
+  To fill in the last 7 days after an upgrade, move `/var/lib/silo/local/journal.cursor` away on the runner host: the
+  next scan reads the journal again and counts no job twice.
+- The runner logs no job name or stage, so jobs are shown by id, linked to GitLab when `gitlab_url` is set.
+
+Job durations come from the runner's journal: each scan reads new `Job succeeded`, `Job failed` and `Added job to
+processing list` lines of `journalctl -u gitlab-runner` and keeps the jobs 30 days in `jobs.json.gz` (the scan unit
+has the `systemd-journal` group for this). Runner pools are declared in `fleet.yaml` (`runner_pools`); times are
+compared only inside one pool, and a "slower on X" note needs at least 10 passing jobs on both runners and a p50 at
+least twice and 10 seconds above the other's.
 
 ## Pre-warming base images
 

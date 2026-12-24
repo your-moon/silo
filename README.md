@@ -93,7 +93,7 @@ flowchart LR
   B --> C["plan: rank by idle time / cost to refill,<br/>per-disk headroom"]
   C --> D["silo apply --yes<br/>(every 5 min, sandboxed)"]
   D --> E[("regenerable cache only")]
-  A -- push --> F["pool server<br/>fleet page, alerts, config"]
+  A -- push --> F["pool server<br/>web app, alerts, config"]
   F -- host config --> A
   G["CI job"] -- "silo memo / db / build cache" --> F
 ```
@@ -104,6 +104,16 @@ only the directories you marked clean, and records what it did. Hosts fetch thei
 `fleet.yaml`, but the host's own file is the allow-list: the server can narrow what may be deleted, never widen it.
 See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/architecture.md).
 
+## Why is my pipeline slow?
+
+The pool server's first page answers that for a developer: how long each pipeline waited for a runner, how long it
+ran, and which runner it waited for.
+
+![The pipelines page: one pipeline opened, its jobs drawn as waiting and running time](docs/images/pipelines.png)
+
+The Queue page shows which runners jobs wait for and at what hour. The numbers come from the runners' own journals; no
+GitLab token is needed. See [the pages](docs/concepts.md#the-pages).
+
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
@@ -112,7 +122,7 @@ See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/archite
 - [Command reference](docs/cli.md)
 - [`silo memo`](docs/memo.md), [`silo db`](docs/db.md), [build cache and Gradle](docs/build-cache.md)
 - [Deployment](docs/deployment.md), [Security](docs/security.md), [Architecture](docs/architecture.md), [FAQ](docs/faq.md)
-- Sample pages: [host](docs/samples/host.html) and [fleet](docs/samples/fleet.html), rendered from synthetic data
+- Sample report of one host (`silo report`): [host.html](docs/samples/host.html), rendered from synthetic data
 - [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md), [Security policy](SECURITY.md)
 
 ## Status

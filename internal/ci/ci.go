@@ -146,6 +146,8 @@ type PoolStats struct {
 	Pool    string
 	Runners []RunnerStat
 	Slow    string // "slower on ci-1-x (host): p50 55 s is 2.1x the p50 of 26 s on ci-2-x (host)"; only inside a pool
+
+	SlowRunner, SlowHost string // the runner Slow is about
 }
 
 // ProjHost is what the evictions of one host did to one project's caches.
@@ -272,7 +274,7 @@ func Projects(hs []HostData, now time.Time, window time.Duration, pools map[stri
 				return ps.Runners[i].Runner < ps.Runners[j].Runner
 			})
 			if ps.Pool != "" {
-				ps.Slow = slowNote(ps.Runners)
+				ps.Slow, ps.SlowRunner, ps.SlowHost = slowNote(ps.Runners)
 			}
 			a.row.Pools = append(a.row.Pools, *ps)
 		}
@@ -309,7 +311,7 @@ func Projects(hs []HostData, now time.Time, window time.Duration, pools map[stri
 // twice as slow and 10 s slower, with MinPoolJobs passing jobs on each side. It is phrased as the ratio of the
 // two p50s, not as a cause: a ratio between runners of one pool can come from a cold cache, a slower disk or a
 // busier host, and the page cannot tell which.
-func slowNote(rs []RunnerStat) string {
+func slowNote(rs []RunnerStat) (note, runner, host string) {
 	var slow, fast *RunnerStat
 	for i := range rs {
 		r := &rs[i]
@@ -324,21 +326,28 @@ func slowNote(rs []RunnerStat) string {
 		}
 	}
 	if slow == nil || fast == nil || slow == fast || slow.P50 < 2*fast.P50 || slow.P50-fast.P50 < 10 {
-		return ""
+		return "", "", ""
 	}
-	return fmt.Sprintf("slower on %s (%s): p50 %s is %.1fx the p50 %s on %s (%s)", slow.Runner, slow.Host, Secs(slow.P50), slow.P50/math.Max(fast.P50, 0.1), Secs(fast.P50), fast.Runner, fast.Host)
+	return fmt.Sprintf("slower on %s (%s): p50 %s is %.1fx the p50 %s on %s (%s)", slow.Runner, slow.Host, Secs(slow.P50), slow.P50/math.Max(fast.P50, 0.1), Secs(fast.P50), fast.Runner, fast.Host), slow.Runner, slow.Host
 }
 
-// Secs formats a duration in seconds: "8 s", "2 min 5 s", "1 h 3 min".
+// Secs formats a duration in seconds: "8s", "2m 5s", "1h 3m".
 func Secs(s float64) string {
 	n := int(math.Round(s))
 	switch {
 	case n < 60:
-		return fmt.Sprintf("%d s", n)
+		return fmt.Sprintf("%ds", n)
 	case n < 3600:
-		return fmt.Sprintf("%d min %d s", n/60, n%60)
+		return twoUnits(n/60, "m", n%60, "s")
 	}
-	return fmt.Sprintf("%d h %d min", n/3600, n%3600/60)
+	return twoUnits(n/3600, "h", n%3600/60, "m")
+}
+
+func twoUnits(a int, ua string, b int, ub string) string {
+	if b == 0 {
+		return fmt.Sprintf("%d%s", a, ua)
+	}
+	return fmt.Sprintf("%d%s %d%s", a, ua, b, ub)
 }
 
 // EvictionsFor counts the evictions in the window that touched one project's own caches: its runner cache

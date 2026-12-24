@@ -100,4 +100,4 @@ engine with `fsync` off. Do not put anything you need to keep in it. See
 
 Snapshots contain host names, mount points, cache and image names, owners and project paths, sizes and times, job
 ids and durations (never job output, variables or tokens). Alert webhooks receive host, key, level and a one-line
-message. The fleet page shows the webhook host of a failing alert route, never its path or token.
+message. The Hosts page shows the webhook host of a failing alert route, never its path or token.

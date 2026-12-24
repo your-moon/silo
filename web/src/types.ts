@@ -1,0 +1,91 @@
+// The shapes of /api/v1/ui/*. Field names are Go's; see internal/report and internal/ci. A Go nil slice arrives as null.
+type List<T> = T[] | null;
+
+export type Fresh = { ReadS: number; Late: List<{ Host: string; S: number }> };
+export type Tone = "ok" | "warning" | "danger";
+export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string };
+
+export type Seg = { Kind: "run" | "wait" | "idle"; S: number };
+export type Job = {
+  ID: number; Link: string; Runner: string; Host: string; Failed: boolean; FailureReason: string;
+  Q: number; S: number; E: number; WaitS: number; RunS: number; WaitKnown: boolean; QueueSize: number;
+};
+export type Pipeline = {
+  ID: number; Link: string; Project: string; Failed: boolean; WaitKnown: boolean; Start: string; End: string;
+  ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;
+};
+export type PipelinesPage = {
+  Pipelines: Pipeline[]; Matching: number; Total: number; Projects: List<{ Name: string; Pipelines: number }>; AnyWait: boolean; Fresh: Fresh;
+};
+
+export type RunnerQueue = {
+  Runner: string; Host: string; Jobs: number; Known: number; P50S: number; P90S: number; TotalS: number; Peak: number;
+  Hours: { Jobs: number; P90S: number }[];
+};
+export type ProjectQueue = {
+  Project: string; Jobs: number; Known: number; P50S: number; P90S: number; TotalS: number; Runner: string; Host: string;
+};
+export type QueuePage = { Runners: List<RunnerQueue>; Projects: List<ProjectQueue>; From: string; AnyWait: boolean; Jobs: number; Fresh: Fresh };
+
+export type RunnerLine = {
+  Runner: string; Host: string; Jobs: number; Failed: number; P50S: number; P90S: number; HasDur: boolean; Left: number; Width: number; Slow: boolean;
+};
+export type JobTimesPage = {
+  Any: boolean;
+  Projects: List<{ Project: string; Link: string; Jobs: number; Failed: number; Pools: List<{ Heading: string; Lines: List<RunnerLine> }>; Evicted: List<string> }>;
+  ProjMore: string;
+  Slow: List<{ Project: string; Link: string; Note: string }>;
+  HostLines: List<{ Host: string; Jobs: string; Evictions: string; Shared: string; Note: string; Bad: boolean }>;
+  Runners: List<{ Runner: string; Name: string; Host: string; Jobs: string; Last: string }>;
+  Skipped: List<{ Project: string; Hits: number; Misses: number; Minutes: string; Last: string }>;
+};
+
+export type Alert = { Host: string; Level: string; Tone: Tone; Message: string };
+export type Meter = { Used: number; Keep: number; Below: boolean; Label: string };
+export type Chart = {
+  Line: string; Area: string; LimitY: number; HasLimit: boolean; EndPct: number; Below: boolean; Top: string; Base: string; From: string; Mid: string; Label: string;
+};
+export type HostRow = {
+  Host: string; Crit: number; Warn: number; Mount: string; UsedPct: number; Stale: boolean; Cleanup: string; CleanupFailed: boolean;
+  Version: string; Drift: boolean; Flags: List<string>; FreeKeep: string; Days: string; Age: string; Hot: boolean; Meter: Meter; Spark: Chart | null;
+};
+export type HostsPage = {
+  Rows: List<HostRow>; Alerts: List<Alert>; Figures: List<{ Label: string; Value: string; Note: string }>; Missing: List<string>; Notice: string;
+  Services: List<{ Name: string; Kind: string; Host: string; Where: string; Size: string; Rate: string; UsedBy: string }>;
+  Failures: List<{ Webhook: string; Event: string; Key: string; Error: string; When: string; Pending: number }>;
+  Groups: Record<string, string[] | null> | null;
+};
+
+export type Item = {
+  Name: string; Kind: string; Owner: string; Size: string; Age: string; Prev: string; Week: string; Cost: string; Why: string; Link: string;
+  SizeNote: string; AgeNote: string; Share: number;
+};
+export type Disk = {
+  Mount: string; FS: string; Used: string; Size: string; Free: string; Pct: number; Delta: string; Rate24h: string; Rate7d: string; DaysFull: string;
+  Keeps: string; Evicted: string; Below: boolean; Meter: Meter; Chart: Chart | null; Top: List<Item>;
+};
+export type HostPage = {
+  Host: string; When: string; Age: string; Stale: boolean; Disks: List<Disk>;
+  Owners: List<{ Owner: string; Link: string; Total: string; Max: string; Over: string; Rate: string; Flag: boolean; HasMax: boolean; Share: number }>;
+  OwnersMore: string; Alerts: List<Alert>; Growers: List<Item>; Orphans: List<Item>;
+  Plans: List<{ Mount: string; Need: string; Reclaim: string; Pct: number; Projected: number; Keeps: string; Over: boolean; Reachable: boolean; Gap: string; Picked: List<Item>; Protected: number; ProtectedSize: string }>;
+  BudgetPlans: List<{ Owner: string; Total: string; Max: string; Need: string; Reclaim: string; Gap: string; Reachable: boolean; Picked: List<Item> }>;
+  Warns: List<string>; NoHistory: boolean; Partial: boolean; HasCheck: boolean; CheckText: string; CheckBad: boolean; HasCleanup: boolean;
+  CleanupWhen: string; CleanupSummary: string; CleanupFailed: boolean; CleanupActions: List<string>; Hardware: string; HasAgent: boolean;
+  Version: string; ConfigSrc: string; ConfigSHA: string; Mode: string; Auth: string; Notes: List<string>;
+};
+
+export type CachesPage = {
+  Hosts: List<string>;
+  Warm: List<{ Project: string; Link: string; Cells: { Kept: string; Note: string; Jobs: number }[]; Cold: string }>;
+  WarmMore: string;
+  Dups: List<{ Identity: string; Kind: string; Total: string; Hosts: List<string>; Shared: string }>;
+  Prewarm: List<{ Host: string; Image: string; State: string; When: string; Bad: boolean }>;
+  DBs: List<{
+    Host: string; Engine: string; RAM: string; Rate: string; Note: string; Bad: boolean;
+    Templates: List<{ Name: string; Project: string; Size: string; Built: string; Last: string; Leases: string; Build: string }>;
+    Leases: List<{ Name: string; Project: string; Holder: string; Size: string; Left: string }>;
+    Projects: List<{ Project: string; Hits: string; Builds: string; HitMS: string; BuildMS: string }>;
+  }>;
+  BuildCache: List<{ Proto: string; Entries: string; Size: string; Hits: string; Misses: string; Rate: string; Puts: string; Rejected: string }>;
+};

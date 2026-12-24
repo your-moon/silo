@@ -1,7 +1,6 @@
 package report
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 	"time"
@@ -45,25 +44,6 @@ func TestFleetOrderIsCritThenDaysThenRatio(t *testing.T) {
 	}
 }
 
-func TestFilterRows(t *testing.T) {
-	rows := []FleetRow{{Host: "ci-1"}, {Host: "CI-2"}, {Host: "edge-1"}}
-	if got := names(FilterRows(rows, nil, "")); got != "ci-1 CI-2 edge-1" {
-		t.Error(got)
-	}
-	if got := names(FilterRows(rows, nil, " ci ")); got != "ci-1 CI-2" {
-		t.Errorf("search is case-insensitive and trimmed: %s", got)
-	}
-	if got := names(FilterRows(rows, map[string]bool{"ci-1": true, "edge-1": true}, "")); got != "ci-1 edge-1" {
-		t.Errorf("group: %s", got)
-	}
-	if got := names(FilterRows(rows, map[string]bool{"ci-1": true, "edge-1": true}, "edge")); got != "edge-1" {
-		t.Errorf("group and search: %s", got)
-	}
-	if got := FilterRows(rows, map[string]bool{}, ""); len(got) != 0 {
-		t.Error("an empty group has no hosts")
-	}
-}
-
 func host(name string, pct int64, seen time.Duration, mut func(*scan.Snapshot)) *insight.Host {
 	s := &scan.Snapshot{Time: now, Host: name, SchemaVersion: 1,
 		Disks: []scan.Disk{{Mount: "/", FS: "ext4", Size: 100 << 30, Used: pct << 30, Free: (100 - pct) << 30}}}
@@ -91,9 +71,9 @@ func TestWorstDiskIsSoonestToFillThenLeastHeadroom(t *testing.T) {
 	}
 }
 
-func TestFleetPageRendersRowsEscapesAndFlags(t *testing.T) {
+func TestFleetPageRowsAlertsAndFlags(t *testing.T) {
 	okHost := host("calm-1", 40, 0, nil)
-	crit := host("hot-<1>", 97, 0, func(s *scan.Snapshot) {
+	crit := host("hot-1", 97, 0, func(s *scan.Snapshot) {
 		s.Agent = &scan.Agent{Version: "v1", Mode: "observe"}
 		s.LastApply = &scan.LastApply{Time: now.Add(-3 * time.Hour), Done: 1, FreedBytes: 1 << 30}
 	})
@@ -101,53 +81,39 @@ func TestFleetPageRendersRowsEscapesAndFlags(t *testing.T) {
 		s.Time = now.Add(-9 * time.Minute) // the host's clock is behind...
 		s.ReceivedAt = now                 // ...the server heard it just now
 	})
-	var b bytes.Buffer
-	err := Fleet(&b, []*insight.Host{okHost, skewed, crit}, []string{"gone-host"}, now, FleetOpts{
-		Refresh: true, ServerVersion: "v2",
-		Meta:     map[string]HostMeta{"calm-1": {Legacy: true}},
-		Groups:   []string{"ci"},
-		Failures: []alerts.Failure{{Webhook: "https://chat.example", Event: "firing", Key: "x/stale", Error: "gave up", Time: now.Add(-time.Minute), Pending: 2}},
+	pg := Fleet([]*insight.Host{okHost, skewed, crit}, []string{"gone-host"}, now, FleetOpts{
+		ServerVersion: "v2",
+		Meta:          map[string]HostMeta{"calm-1": {Legacy: true}},
+		Failures:      []alerts.Failure{{Webhook: "https://chat.example", Event: "firing", Key: "x/stale", Error: "gave up", Time: now.Add(-time.Minute), Pending: 2}},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if len(pg.Rows) != 3 || pg.Rows[0].Host != "hot-1" || pg.Rows[0].Crit == 0 {
+		t.Fatalf("the host with the crit alert must be first: %+v", pg.Rows)
 	}
-	out := b.String()
-	i1, i2, i3 := strings.Index(out, `/hosts/hot-%3c1%3e`), strings.Index(out, `/hosts/calm-1`), strings.Index(out, `/hosts/skew-1`)
-	if i1 < 0 || i2 < 0 || i3 < 0 || !(i1 < i2 && i1 < i3) {
-		t.Fatalf("the host with the crit alert must be first (%d %d %d)\n%s", i1, i2, i3, out)
+	if r := pg.Rows[0]; !r.Drift || r.Cleanup != "3h ago, 1.0 GiB freed" || strings.Join(r.Flags, ";") != "mode observe" || !r.Meter.Below {
+		t.Errorf("%+v", r)
 	}
-	for _, want := range []string{`content="60"`, "1 with a critical alert", "hot-&lt;1&gt;", "gone-host", "legacy token", "mode observe", "(drift)", "3h ago, 1.0 GiB freed, 1 done",
-		"clock -9m0s off the server", "alert webhook https://chat.example did not take", `name="q"`, `<option value="ci"`, "Worst disk", "Days to full"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q", want)
-		}
+	flags := map[string]string{}
+	for _, r := range pg.Rows {
+		flags[r.Host] = strings.Join(r.Flags, ";")
 	}
-	for _, banned := range []string{"hot-<1>", "<script", "src=", "<link"} {
-		if strings.Contains(out, banned) {
-			t.Errorf("found %q", banned)
-		}
+	if flags["calm-1"] != "legacy token" || flags["skew-1"] != "clock -9m0s off the server's" {
+		t.Errorf("flags %v", flags)
 	}
-	// the whole page has no per-host sections: details live on /hosts/<host>
-	if strings.Contains(out, "Fastest growers") || strings.Contains(out, "Cleanup plan") {
-		t.Error("the fleet page must stay compact")
+	// the page says what the alerts are, critical ones first, not only how many
+	if len(pg.Alerts) == 0 || pg.Alerts[0].Host != "hot-1" || pg.Alerts[0].Tone != "danger" || pg.Alerts[0].Message == "" {
+		t.Errorf("alerts %+v", pg.Alerts)
+	}
+	if len(pg.Missing) != 1 || len(pg.Failures) != 1 || pg.Failures[0].When != "1m ago" {
+		t.Errorf("missing %v, failures %+v", pg.Missing, pg.Failures)
 	}
 }
 
-func TestFleetPageGroupAndSearch(t *testing.T) {
-	hs := []*insight.Host{host("ci-1", 40, 0, nil), host("ci-2", 40, 0, nil), host("edge-1", 40, 0, nil)}
-	var b bytes.Buffer
-	Fleet(&b, hs, nil, now, FleetOpts{Groups: []string{"ci"}, Group: "ci", Members: map[string]bool{"ci-1": true, "ci-2": true}, Query: "2"})
-	out := b.String()
-	if !strings.Contains(out, "/hosts/ci-2") || strings.Contains(out, "/hosts/ci-1") || strings.Contains(out, "/hosts/edge-1") {
-		t.Errorf("group ci + search 2 must show only ci-2:\n%s", out)
-	}
-	if !strings.Contains(out, "3 hosts, 1 shown") || !strings.Contains(out, `value="2"`) {
-		t.Error("counts and the kept search text")
-	}
-	b.Reset()
-	Fleet(&b, hs, nil, now, FleetOpts{Groups: []string{"ci"}, Group: "nope"})
-	if !strings.Contains(b.String(), "No group nope") || strings.Contains(b.String(), "/hosts/ci-1") {
-		t.Error("an unknown group shows no hosts and says so")
+func TestAFailedCleanupSaysSo(t *testing.T) {
+	r := Row(host("h", 40, 0, func(s *scan.Snapshot) {
+		s.LastApply = &scan.LastApply{Time: now.Add(-3 * time.Hour), Done: 1, Failed: 2, FreedBytes: 1 << 30}
+	}), FleetOpts{})
+	if !r.CleanupFailed || r.Cleanup != "3h ago, 1.0 GiB freed, 2 failed" {
+		t.Errorf("%+v", r)
 	}
 }
 

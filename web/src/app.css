@@ -1,0 +1,120 @@
+/* What only the pool app has; the shared rules are in internal/report/ui/style.css. */
+:root{--wait:#f0b429;--run:#1f9d57;--s0:#0298d9;--s1:#f97514;--s2:#9b69ff;--s3:#1f9d57;--s4:#d6409f}
+@media (prefers-color-scheme:dark){:root{--wait:#e0982a;--run:#2ea968;--s3:#2ea968}}
+
+.search{position:relative;display:inline-flex}
+.search input{width:264px}
+.search kbd{position:absolute;right:8px;top:7px;pointer-events:none}
+kbd{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;border-radius:4px;font:500 11px/1 inherit;font-family:inherit;color:var(--muted);box-shadow:inset 0 0 0 1px var(--line-strong)}
+input::-webkit-calendar-picker-indicator{display:none!important}
+.choice{display:inline-flex;gap:2px;padding:2px;border-radius:9px;background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.choice button{height:28px;padding:0 10px;border-radius:8px;background:none;box-shadow:none;font-size:13px;color:var(--muted)}
+.choice button[aria-pressed=true]{background:var(--surface);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.06)}
+@media (hover:hover){.choice button:hover{background:none;color:var(--fg)}.choice button[aria-pressed=true]:hover{background:var(--surface)}}
+button.toggle{height:auto;padding:0;background:none;box-shadow:none;font-weight:400}
+button.toggle:hover{background:none;color:var(--fg)}
+
+.key .k-wait::before{background:var(--wait)}
+.key .k-run::before{background:var(--run)}
+.key .k-fail::before{background:var(--danger)}
+
+/* the pipeline list */
+.pipes-wrap{display:flex;flex-direction:column;gap:12px;margin-top:-12px}
+.pipes{list-style:none;display:flex;flex-direction:column;margin:0 -12px;transition:opacity .12s}
+.pipes[data-old]{opacity:.55}
+.pipes>li{border-radius:12px;scroll-margin-top:12px}
+.pipes>li[data-open]{background:var(--sidebar);box-shadow:inset 0 0 0 1px var(--line);margin-block:4px}
+.pipe-row{display:grid;grid-template-columns:16px minmax(180px,1.1fr) minmax(200px,1.6fr) 120px 72px 64px;align-items:center;gap:0 14px;width:100%;height:44px;padding:0 12px;border-radius:12px;background:none;box-shadow:none;font-weight:400;text-align:left}
+@media (hover:hover){.pipe-row:hover{background:color-mix(in srgb,var(--fg) 3%,transparent)}li[data-open]>.pipe-row:hover{background:none}}
+.pipe-row:focus-visible{outline-offset:-2px}
+.pipe-what{display:flex;gap:8px;min-width:0;white-space:nowrap}
+.pipe-what b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.pipe-why{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pipe-dur{font-weight:500;white-space:nowrap}
+.pipe-age{white-space:nowrap;font-size:13px}
+.split{display:flex;gap:1px;height:6px;border-radius:999px;overflow:hidden}
+.split i{min-width:0}
+.w{background:var(--wait)}
+.r{background:var(--run)}
+.split[data-failed] .r,.r[data-failed]{background:var(--danger)}
+
+/* one pipeline on the clock: each job waits, then runs */
+.fall{display:flex;flex-direction:column;gap:16px;padding:8px 16px 16px 42px}
+.falls td{padding-block:6px;border-bottom-color:color-mix(in srgb,var(--line) 70%,transparent)}
+.falls small{line-height:15px}
+.lane-h{width:52%;min-width:240px}
+.lane-c{min-width:240px}
+.ticks{position:relative;display:block;height:20px}
+.ticks i{position:absolute;font-style:normal;font-weight:400;font-size:12px;line-height:20px;font-variant-numeric:tabular-nums}
+.lane{position:relative;display:block;height:12px}
+.lane::before{content:"";position:absolute;inset:5.5px 0 auto;height:1px;background:var(--line)}
+.lane i{position:absolute;inset-block:0;min-width:2px}
+.lane .w{border-radius:3px 0 0 3px}
+.lane .r{border-radius:0 3px 3px 0}
+.lane .r:only-of-type{border-radius:3px}
+.lane u{position:absolute;inset-block:-9px;background:repeating-linear-gradient(-45deg,color-mix(in srgb,var(--fg) 12%,transparent) 0 1px,transparent 1px 5px)}
+.out::after{content:" ↗";color:var(--muted)}
+
+/* waits by hour */
+.wait{margin-block:12px 8px;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px}
+.wait-y{display:flex;flex-direction:column;justify-content:space-between;margin-block:-9px;font-size:12px;line-height:18px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.wait-plot{position:relative;height:200px;border-block:1px solid var(--line);touch-action:pan-y}
+.wait-plot:focus-visible{outline:2px solid var(--brand);outline-offset:4px;border-radius:2px}
+.wait-plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.wait-plot line,.wl{vector-effect:non-scaling-stroke}
+.grid{stroke:var(--line);stroke-width:1}
+.cross{stroke:var(--muted);stroke-width:1}
+.wl{fill:none;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;transition:opacity .12s}
+.wl[data-dim]{opacity:.18}
+.wait-x{grid-column:2;display:flex;justify-content:space-between;font-size:12px;line-height:18px;color:var(--muted)}
+.tip{position:absolute;top:8px;z-index:1;display:flex;flex-direction:column;gap:4px;min-width:200px;margin-left:12px;padding:10px 12px;border-radius:10px;background:var(--surface);box-shadow:0 0 0 1px var(--line-strong),0 4px 12px -2px rgba(0,0,0,.16);font-size:13px;line-height:18px;pointer-events:none;white-space:nowrap}
+.tip[data-left]{transform:translateX(calc(-100% - 24px))}
+.tip>b{font-weight:500}
+.tip span{display:flex;align-items:center}
+.tip span b{margin-left:auto;padding-left:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.tip small{width:56px;text-align:right;font-size:12px;color:var(--muted)}
+.sw{flex:none;display:inline-block;width:10px;height:3px;margin-right:8px;border-radius:2px;vertical-align:middle}
+.wl[data-s="0"]{stroke:var(--s0)}.sw[data-s="0"]{background:var(--s0)}
+.wl[data-s="1"]{stroke:var(--s1)}.sw[data-s="1"]{background:var(--s1)}
+.wl[data-s="2"]{stroke:var(--s2)}.sw[data-s="2"]{background:var(--s2)}
+.wl[data-s="3"]{stroke:var(--s3)}.sw[data-s="3"]{background:var(--s3)}
+.wl[data-s="4"]{stroke:var(--s4)}.sw[data-s="4"]{background:var(--s4)}
+
+.skeleton{display:flex;flex-direction:column;gap:20px;animation:show .2s .25s both}
+.skeleton i{height:12px;border-radius:6px;background:color-mix(in srgb,var(--fg) 6%,transparent)}
+@keyframes show{from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.skeleton,.wl,.pipes{animation:none;transition:none}}
+noscript{display:block;padding:24px}
+
+@media (max-width:1020px){
+.pipe-row{grid-template-columns:16px minmax(0,1fr) auto;height:auto;padding-block:10px;gap:3px 14px}
+.pipe-dur{grid-column:3;grid-row:1}
+.pipe-why{grid-column:2/-1;grid-row:2;white-space:normal}
+.split{grid-column:2/-1;grid-row:3;margin-top:4px}
+.pipe-age{display:none}
+.fall{padding-left:16px}
+}
+@media (max-width:800px){
+.search,.search input,form{width:100%}
+.fall .figs{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+/* each job on two lines: what and how long, then its bar across the whole width */
+.falls,.falls thead,.falls tbody{display:block}
+.falls tr{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:4px 14px;padding-block:8px;border-bottom:1px solid var(--line)}
+.falls td,.falls th{display:block;min-width:0;height:auto;padding:0;border:0}
+.falls td:nth-child(2){overflow:hidden;text-overflow:ellipsis}
+.falls .lane-c,.falls .lane-h{grid-column:1/-1;grid-row:2;width:auto}
+.falls td.n::before{display:block;font-size:12px;line-height:16px;color:var(--muted)}
+.falls td:nth-child(4)::before{content:"waited"}
+.falls td:nth-child(5)::before{content:"ran"}
+.falls thead tr{padding:0;border:0}
+.falls thead th:not(.lane-h){display:none}
+}
+@media (max-width:560px){
+[data-drop~="2"] :is(th,td):nth-child(2),
+[data-drop~="3"] :is(th,td):nth-child(3),
+[data-drop~="4"] :is(th,td):nth-child(4){display:none}
+td.n small{white-space:normal}
+td.long{min-width:0;overflow-wrap:anywhere}
+[data-drop] :is(th,td){padding-inline:8px 0}
+[data-drop] :is(th,td):first-child{padding-left:0}
+}

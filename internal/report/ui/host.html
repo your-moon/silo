@@ -1,0 +1,63 @@
+{{define "host"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Disk report: {{.Host}}</title>
+<style>{{template "style.css"}}</style></head>
+<body id="top" class="solo"><main><div class="inner">
+<header class="head"><div>
+<div class="title"><h1>{{.Host}}</h1>{{if .Stale}}<span class="badge" data-tone="danger">stale</span>{{end}}{{if and .HasAgent (ne .Mode "auto") .Mode}}<span class="badge" data-tone="warning">{{.Mode}}</span>{{end}}</div>
+<p>Scanned {{.When}}{{if .HasInsight}}, {{.Age}} ago{{end}}{{if .HasAgent}}. silo {{if .Version}}{{.Version}}{{else}}unknown version{{end}}, config {{.ConfigSrc}} {{.ConfigSHA}}, mode {{.Mode}}{{end}}{{if .Auth}}, {{.Auth}}{{end}}.</p>
+{{if .Hardware}}<p>Hardware: {{.Hardware}}</p>{{end}}</div></header>
+{{if .Notes}}<div class="notes">{{range .Notes}}<p class="note">{{.}}</p>{{end}}</div>{{end}}
+{{if or .HasInsight .Warns .Partial}}<section aria-labelledby="alerts"><h2 id="alerts">Alerts</h2>
+{{if .Alerts}}{{template "alerts" .Alerts}}{{else if .HasInsight}}<p>No alerts.</p>{{end}}
+{{if .Partial}}<p>Partial snapshot: a collector failed or could not read everything, so sizes are lower bounds.</p>{{end}}
+{{if .Warns}}<div class="notes" id="warnings">{{if gt (len .Warns) 3}}<a class="toggle open" href="#warnings">Show {{len .Warns}} scan warnings</a><a class="toggle shut" href="#top">Hide scan warnings</a>{{range .Warns}}<p class="note more">warning: {{.}}</p>{{end}}{{else}}{{range .Warns}}<p class="note">warning: {{.}}</p>{{end}}{{end}}</div>{{end}}</section>{{end}}
+
+<section aria-labelledby="disks"><h2 id="disks">Disks</h2>
+{{range .Disks}}<div class="sub"><div class="vol{{if not .Chart}} flat{{end}}"><div>
+<h3>{{.Mount}} <span class="mut">{{.FS}}</span></h3>
+<p class="big-n{{if .Below}} warn{{end}}">{{.Free}} free <small>of {{.Size}}, {{printf "%.0f" .Pct}}% used</small></p>
+<span>{{template "meter" .Meter}}</span>
+<div class="key" aria-hidden="true"{{if .Below}} data-below{{end}}><span class="used">used</span><span class="free">free</span>{{if .Meter.Keep}}<span class="keep">reserve</span>{{end}}</div>
+<dl class="facts"><dt>Used</dt><dd>{{.Used}}{{if .Delta}} <span class="mut">{{.Delta}}</span>{{end}}</dd>
+{{if .Keeps}}<dt>Reserve</dt><dd{{if .Below}} class="warn"{{end}}>{{.Keeps}}{{if .Below}}: below it, cleanup is running{{end}}</dd>{{end}}
+{{if .Rate7d}}<dt>Growth</dt><dd>{{.Rate24h}} over 24 h, {{.Rate7d}} over 7 d</dd><dt>Days until full</dt><dd>{{.DaysFull}} <span class="mut">at the 7 d rate</span></dd>{{end}}
+{{if .Evicted}}<dt>Evicted, 7 d</dt><dd>{{.Evicted}}</dd>{{end}}</dl></div>
+{{with .Chart}}<div><div class="chart"><div class="y"><span>{{.Top}}</span><span>used space</span></div>
+<div class="plot"><svg viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="{{.Label}}">{{if .HasLimit}}<rect class="zone" x="0" y="0" width="600" height="{{pct .LimitY}}"/><line class="limit" x1="0" x2="600" y1="{{pct .LimitY}}" y2="{{pct .LimitY}}"/>{{end}}<path class="area" d="{{.Area}}"/><path class="line" d="{{.Line}}"/></svg><i class="now" style="top:{{pct .EndPct}}%"{{if .Below}} data-below{{end}}></i></div>
+<div class="y"><span>{{.Base}}</span>{{if .HasLimit}}<span>dashed: the reserve starts</span>{{end}}</div>
+<div class="x"><span>{{.From}}</span><span>{{.Mid}}</span><span>now</span></div></div></div>{{end}}</div>
+<div class="table"><table><thead><tr><th>Top items</th><th>Kind</th><th>Owner</th><th></th><th class="n">Size</th><th>Last used</th></tr></thead><tbody>
+{{range .Top}}<tr><td class="long">{{.Name}}</td><td class="q nw">{{.Kind}}</td><td{{if eq .Owner "unknown"}} class="warn"{{end}}>{{if .Link}}<a href="{{.Link}}">{{.Owner}}</a>{{else}}{{.Owner}}{{end}}</td><td><span class="bar"><i style="width:{{pct .Share}}%"></i></span></td><td class="n">{{.Size}}{{if .SizeNote}}<small>{{.SizeNote}}</small>{{end}}</td><td class="q">{{.Age}}{{if .AgeNote}}<small>{{.AgeNote}}</small>{{end}}</td></tr>{{end}}</tbody></table></div></div>{{end}}</section>
+
+<section aria-labelledby="cleanup"><h2 id="cleanup">Cleanup</h2>
+{{if .HasCheck}}<p{{if .CheckBad}} class="warn"{{end}}>{{.CheckText}}.</p>{{end}}
+{{if .HasCleanup}}<p{{if .CleanupFailed}} class="warn"{{end}}>Last eviction {{.CleanupWhen}} ago: {{.CleanupSummary}}.</p>
+{{if .CleanupActions}}<ul class="list">{{range .CleanupActions}}<li><span>{{.}}</span></li>{{end}}</ul>{{end}}{{else}}<p>No eviction has run on this host yet{{if not .HasCheck}} (and no check has been recorded: the cleanup timer may not have run since this version was installed){{end}}.</p>{{end}}
+<div class="sub"><h3>Cleanup plan</h3>
+{{range .Plans}}{{if not .Over}}<p class="mut"><b>{{.Mount}}</b>: above its reserve, nothing to do.</p>{{else}}
+<p><b>{{.Mount}}</b>: {{printf "%.0f" .Pct}}% used{{if .Keeps}}, {{.Keeps}}{{end}}. Free {{.Need}} to get back above the reserve. Proposed: {{.Reclaim}}, projected {{printf "%.0f" .Projected}}% used. {{if not .Reachable}}<span class="warn">Not reachable without touching protected items: {{.Gap}} short.</span>{{end}}</p>
+{{if .Picked}}<div class="table"><table><thead><tr><th>Item</th><th>Owner</th><th>Why this one</th><th>Cost to the next build</th><th class="n">Reclaim</th></tr></thead><tbody>
+{{range .Picked}}<tr><td class="long">would evict {{.Name}}</td><td>{{.Owner}}</td><td class="q">{{.Why}}</td><td class="q">{{.Cost}}</td><td class="n main">{{.Size}}</td></tr>{{end}}</tbody></table></div>{{end}}
+<p class="lede">{{.Protected}} items ({{.ProtectedSize}}) are protected: keep rules, in use, or recent. Cleanup does this by itself, every 5 minutes, only while the disk is below its reserve. On the host, <code>silo apply</code> shows it as a dry run and <code>sudo silo apply --yes</code> does it.</p>{{end}}{{end}}
+{{range .BudgetPlans}}<p><b>{{.Owner}}</b> holds {{.Total}} against a budget of {{.Max}}: free {{.Need}}; proposed {{.Reclaim}} of its own least recently used items. {{if not .Reachable}}<span class="warn">Not reachable without touching protected items: {{.Gap}} short.</span>{{end}}</p>
+{{if .Picked}}<div class="table"><table><thead><tr><th>Item</th><th>Why this one</th><th>Cost to the next build</th><th class="n">Reclaim</th></tr></thead><tbody>
+{{range .Picked}}<tr><td class="long">would evict {{.Name}}</td><td class="q">{{.Why}}</td><td class="q">{{.Cost}}</td><td class="n main">{{.Size}}</td></tr>{{end}}</tbody></table></div>{{end}}
+<p class="lede">On the host, <code>silo apply --budgets</code> shows it as a dry run and <code>sudo silo apply --budgets --yes</code> does it.</p>{{end}}</div></section>
+
+{{if .Owners}}<section aria-labelledby="owners"><h2 id="owners">Owners against budget</h2>
+<div class="table"><table><thead><tr><th>Owner</th><th class="n">Total</th><th class="n">Budget</th><th style="width:22%">Of budget</th><th class="n">Growth, 7 d</th><th></th></tr></thead><tbody>
+{{range .Owners}}<tr><td class="main">{{if .Link}}<a href="{{.Link}}">{{.Owner}}</a>{{else}}{{.Owner}}{{end}}</td><td class="n">{{.Total}}</td><td class="n q">{{.Max}}</td><td>{{if .HasMax}}<span class="bar"{{if .Flag}} data-over="hard"{{else if .Over}} data-over{{end}}><i style="width:{{pct .Share}}%"></i></span>{{end}}</td><td class="n q">{{.Rate}}</td><td{{if .Flag}} class="warn"{{end}}>{{.Over}}</td></tr>{{end}}</tbody></table></div>{{if .OwnersMore}}<p>{{.OwnersMore}}</p>{{end}}</section>{{end}}
+
+<section aria-labelledby="growers"><h2 id="growers">Fastest growers</h2>
+{{if .NoHistory}}<p>Only one scan so far, so growth columns are empty.</p>{{end}}
+{{if .Growers}}<div class="table"><table><thead><tr><th>Item</th><th>Owner</th><th class="n">Size</th><th class="n">vs previous</th><th class="n">vs 7 days</th></tr></thead><tbody>
+{{range .Growers}}<tr><td class="long">{{.Name}}</td><td class="q">{{.Owner}}</td><td class="n">{{.Size}}{{if .SizeNote}}<small>{{.SizeNote}}</small>{{end}}</td><td class="n q">{{.Prev}}</td><td class="n main">{{.Week}}</td></tr>{{end}}</tbody></table></div>
+{{else if not .NoHistory}}<p>Nothing on this host grew since the earlier scans.</p>{{end}}</section>
+
+<section aria-labelledby="orphans"><h2 id="orphans">Orphans</h2>
+<p>Dangling volumes, untagged images and build cache nothing reused.</p>
+{{if .Orphans}}<div class="table"><table><thead><tr><th>Item</th><th>Kind</th><th>Owner</th><th class="n">Size</th><th class="n">Age</th></tr></thead><tbody>
+{{range .Orphans}}<tr><td class="long">{{.Name}}</td><td class="q nw">{{.Kind}}</td><td>{{.Owner}}</td><td class="n">{{.Size}}</td><td class="n q">{{.Age}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>None.</p>{{end}}</section>
+</div></main></body></html>
+{{end}}

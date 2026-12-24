@@ -4,7 +4,6 @@
 package pool
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -34,7 +33,6 @@ import (
 	"github.com/your-moon/silo/internal/memo"
 	"github.com/your-moon/silo/internal/push"
 	"github.com/your-moon/silo/internal/ratelimit"
-	"github.com/your-moon/silo/internal/report"
 	"github.com/your-moon/silo/internal/scan"
 	"github.com/your-moon/silo/internal/state"
 	"github.com/your-moon/silo/internal/topo"
@@ -147,8 +145,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET /hosts/{host}", s.hostPage)
-	mux.HandleFunc("GET /{$}", s.dashboard)
+	s.registerUI(mux)
 	return mux
 }
 
@@ -414,6 +411,9 @@ type fleetView struct {
 	missing []string
 	topo    topo.View
 	ci      []ci.HostData // each host's newest snapshot and recorded jobs, for the CI speed tables
+
+	pipeOnce  sync.Once
+	pipelines []ci.Pipeline // of the last ci.Window, newest first: built when first asked for
 }
 
 type jobsEntry struct {
@@ -497,35 +497,6 @@ func (s *Server) all() (hosts []*insight.Host, missing []string) {
 	return v.hosts, v.missing
 }
 
-func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
-	v := s.current()
-	hosts, missing := v.hosts, v.missing
-	var names []string
-	for _, h := range hosts {
-		names = append(names, h.Name)
-	}
-	fl, ferr := s.Fleet()
-	o := report.FleetOpts{Refresh: true, GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta(names), FleetNotice: ferr, Topo: &v.topo,
-		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: s.Memo.Store.AllStats(), BuildCache: s.buildCacheStats(), Query: r.URL.Query().Get("q"), Group: r.URL.Query().Get("group")}
-	if fl != nil {
-		o.Pools = fl.RunnerPools()
-		o.Groups = fl.GroupNames()
-		if m := fl.Members(o.Group); m != nil {
-			o.Members = map[string]bool{}
-			for _, h := range m {
-				o.Members[h] = true
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := report.Fleet(&buf, hosts, missing, s.Now(), o); err != nil {
-		http.Error(w, "render failed", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	buf.WriteTo(w)
-}
-
 // prewarmConfig is each host's configured pre-warm images (hosts without any are left out).
 func (s *Server) prewarmConfig(names []string) map[string][]string {
 	out := map[string][]string{}
@@ -535,19 +506,6 @@ func (s *Server) prewarmConfig(names []string) map[string][]string {
 		}
 	}
 	return out
-}
-
-func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
-	h, err := s.host(r.PathValue("host"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	v := report.View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}
-	if err := report.HTML(w, v, h.Plan, h.Target, report.Opts{Insight: h, Links: true, GitLab: s.gitlabURL(), Refresh: true, ServerVersion: s.Version, Meta: s.meta([]string{h.Name}), Topo: s.topoPtr()}); err != nil {
-		http.Error(w, "render failed", http.StatusInternalServerError)
-	}
 }
 
 type HostSummary struct {

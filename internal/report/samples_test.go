@@ -8,12 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/your-moon/silo/internal/buildcache"
-	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/forecast"
 	"github.com/your-moon/silo/internal/insight"
-	"github.com/your-moon/silo/internal/memo"
 	"github.com/your-moon/silo/internal/scan"
 )
 
@@ -64,57 +61,48 @@ func sampleCI1() *scan.Snapshot {
 	}
 }
 
-func sampleCI2() *scan.Snapshot {
-	return &scan.Snapshot{
-		SchemaVersion: scan.SchemaVersion, Time: now, ReceivedAt: now, Host: "ci-2",
-		Disks: []scan.Disk{{Mount: "/", FS: "ext4", Size: 200e9, Used: 80e9, Free: 120e9, Burst: 2e9}},
-		Items: []scan.Item{
-			{ID: "dir:/var/lib/ci-cache/node", Name: "node-cache", Kind: scan.KindDir, Sub: "job-cache", Owner: "acme/web", Size: 3 << 30, Mount: "/", Path: "/var/lib/ci-cache/node", LastUsed: hoursAgo(20), LastUsedSrc: "mtime"},
-		},
-		Agent: &scan.Agent{Version: "0.1.0", ConfigSource: "server", ConfigSHA: "3f2a9c0d41", Mode: "auto"},
+// sampleHistory is ten days of a disk filling at perHour bytes and being cleared every period hours, ending nine
+// hours ago.
+func sampleHistory(top, low, perHour int64, period int) []forecast.Point {
+	var pts []forecast.Point
+	v := low + perHour*12
+	for h := 240; h > 8; h-- {
+		busy := int64(0)
+		if hod := h % 24; hod < 12 {
+			busy = perHour // jobs run in the day
+		}
+		v += perHour/2 + busy
+		if h%period == 0 || v > top {
+			v = low + int64(h%7)*perHour
+		}
+		pts = append(pts, forecast.Point{T: hoursAgo(h), V: v})
 	}
+	return pts
 }
 
-func sampleHosts(t *testing.T) (*insight.Host, *insight.Host) {
+func sampleHost(t *testing.T) *insight.Host {
 	t.Helper()
 	cfg, err := config.Parse([]byte(sampleConfig), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pts := map[string][]forecast.Point{"/": {
-		{T: hoursAgo(8), V: 420e9}, {T: hoursAgo(6), V: 440e9}, {T: hoursAgo(4), V: 452e9}, {T: hoursAgo(2), V: 466e9}, {T: now, V: 480e9}}}
-	h1 := insight.Compute(sampleCI1(), nil, nil, pts, nil, cfg, now, 0)
-	h2 := insight.Compute(sampleCI2(), nil, nil, nil, nil, config.Default(), now, 0)
-	return h1, h2
+	pts := map[string][]forecast.Point{"/": append(sampleHistory(470e9, 366e9, 1.6e9, 56),
+		[]forecast.Point{{T: hoursAgo(8), V: 420e9}, {T: hoursAgo(6), V: 440e9}, {T: hoursAgo(4), V: 452e9}, {T: hoursAgo(2), V: 466e9}, {T: now, V: 480e9}}...)}
+	return insight.Compute(sampleCI1(), nil, nil, pts, nil, cfg, now, 0)
 }
 
 func renderSamples(t *testing.T) map[string][]byte {
 	t.Helper()
-	h1, h2 := sampleHosts(t)
-	var host, fleet bytes.Buffer
+	h1 := sampleHost(t)
+	var host bytes.Buffer
 	if err := HTML(&host, View{Snap: h1.Snap, Prev: h1.Prev, Week: h1.Week}, h1.Plan, h1.Target,
-		Opts{Insight: h1, Links: true, GitLab: "https://gitlab.example.com", ServerVersion: "0.1.0"}); err != nil {
+		Opts{Insight: h1, GitLab: "https://gitlab.example.com", ServerVersion: "0.1.0"}); err != nil {
 		t.Fatal(err)
 	}
-	sb, t1 := ciFixture()
-	err := Fleet(&fleet, []*insight.Host{h1, h2}, nil, now, FleetOpts{
-		ServerVersion: "0.1.0", Groups: []string{"ci"}, GitLab: "https://gitlab.example.com",
-		CI:      []ci.HostData{sb, t1},
-		Pools:   map[string][]string{"shell": {"runner-ci-1", "runner-ci-2"}},
-		Prewarm: map[string][]string{"ci-1": {"docker.io/library/golang:1.24"}, "ci-2": {"node:22"}},
-		Memo: []memo.Stats{
-			{Project: "acme/api", Hits: 42, Misses: 9, SavedS: 3150, LastHit: hoursAgo(1)},
-			{Project: "acme/web", Hits: 17, Misses: 11, SavedS: 640, LastHit: hoursAgo(3)},
-		},
-		BuildCache: []buildcache.ProtoStats{{Proto: "gradle", Hits: 310, Misses: 95, Puts: 120, Entries: 2400, Bytes: 5 << 30}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return map[string][]byte{"host.html": host.Bytes(), "fleet.html": fleet.Bytes()}
+	return map[string][]byte{"host.html": host.Bytes()}
 }
 
-// TestWriteSamples renders docs/samples/host.html and docs/samples/fleet.html from synthetic fixtures. With -update it
+// TestWriteSamples renders docs/samples/host.html from synthetic fixtures. With -update it
 // rewrites them; without it, it fails when a committed sample no longer matches what the code renders.
 func TestWriteSamples(t *testing.T) {
 	// The pages print times in the local zone; pin it so the samples do not depend on the machine.

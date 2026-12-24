@@ -27,6 +27,55 @@ type Job struct {
 	Runner     string    `json:"runner,omitempty"` // runner token prefix (runner=...)
 	RunnerName string    `json:"runner_name,omitempty"`
 	PipelineID int64     `json:"pipeline_id,omitempty"`
+
+	QueueKnown    bool    `json:"queue_known,omitempty"` // the runner logged how long the job waited (0 s is an answer too)
+	QueueS        float64 `json:"queue_s,omitempty"`     // seconds between GitLab queueing the job and the runner taking it
+	QueueSize     int64   `json:"queue_size,omitempty"`  // jobs waiting for this runner when it took this one
+	FailureReason string  `json:"failure_reason,omitempty"`
+}
+
+// Start is when the runner began the job.
+func (j Job) Start() time.Time { return j.Time.Add(-time.Duration(j.DurationS * float64(time.Second))) }
+
+// Queued is when GitLab put the job in the queue, or its start when the wait is not known.
+func (j Job) Queued() time.Time {
+	return j.Start().Add(-time.Duration(j.QueueS * float64(time.Second)))
+}
+
+// Taken is a job the runner took from GitLab's queue: the runner logs the wait then, and the result only when the
+// job ends, which may be a later read of the journal.
+type Taken struct {
+	ID        int64     `json:"id"`
+	Time      time.Time `json:"time"`
+	QueueS    float64   `json:"queue_s"`
+	QueueSize int64     `json:"queue_size,omitempty"`
+}
+
+// maxQueueS drops a wait that cannot be right. GitLab itself drops a job nobody took after a day.
+const maxQueueS = 7 * 24 * 3600
+
+// ParseTaken parses the runner's "Added job to processing list" line.
+func ParseTaken(msg string) (Taken, bool) {
+	msg = strings.TrimSpace(StripANSI(msg))
+	if !strings.HasPrefix(msg, "Added job to processing list") {
+		return Taken{}, false
+	}
+	kv := fields(msg)
+	id, err := strconv.ParseInt(kv["job"], 10, 64)
+	if err != nil || id <= 0 {
+		return Taken{}, false
+	}
+	q, err := strconv.ParseFloat(kv["time_in_queue_seconds"], 64)
+	if err != nil || !(q >= 0 && q <= maxQueueS) {
+		return Taken{}, false
+	}
+	t := Taken{ID: id, QueueS: q}
+	t.QueueSize, _ = strconv.ParseInt(kv["queue_size"], 10, 64)
+	return t, true
+}
+
+func (j *Job) take(t Taken) {
+	j.QueueKnown, j.QueueS, j.QueueSize = true, t.QueueS, max(0, t.QueueSize)
 }
 
 // OK is true for a job that passed.
@@ -62,6 +111,9 @@ func ParseLine(msg string) (Job, bool) {
 	j := Job{ID: id, DurationS: dur, Status: kv["job-status"], Project: kv["project_full_path"], Runner: kv["runner"], RunnerName: kv["runner_name"]}
 	if j.Status == "" {
 		j.Status = finished
+	}
+	if !j.OK() {
+		j.FailureReason = kv["failure_reason"]
 	}
 	j.ProjectID, _ = strconv.ParseInt(kv["project"], 10, 64)
 	j.PipelineID, _ = strconv.ParseInt(kv["pipeline_id"], 10, 64)
@@ -140,8 +192,9 @@ func (e entry) text() string {
 }
 
 // ParseJournal reads journalctl JSON lines (one object per line). It returns the finished jobs and the cursor
-// of the last entry read, job line or not, so the next read starts after it.
-func ParseJournal(r io.Reader) (found []Job, cursor string, err error) {
+// of the last entry read, job line or not, so the next read starts after it. open holds the jobs taken in earlier
+// reads and not finished yet, by id: the finished ones leave it, the newly taken ones enter it.
+func ParseJournal(r io.Reader, open map[int64]Taken) (found []Job, cursor string, err error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), 8<<20)
 	for sc.Scan() {
@@ -156,15 +209,29 @@ func ParseJournal(r io.Reader) (found []Job, cursor string, err error) {
 		if e.Cursor != "" {
 			cursor = e.Cursor
 		}
-		j, ok := ParseLine(e.text())
+		msg := e.text()
+		j, ok := ParseLine(msg)
+		tk, isTaken := Taken{}, false
 		if !ok {
-			continue
+			if tk, isTaken = ParseTaken(msg); !isTaken {
+				continue
+			}
 		}
 		us, perr := strconv.ParseInt(e.Realtime, 10, 64)
 		if perr != nil {
 			continue
 		}
-		j.Time = time.UnixMicro(us).UTC()
+		at := time.UnixMicro(us).UTC()
+		if isTaken {
+			tk.Time = at
+			open[tk.ID] = tk
+			continue
+		}
+		j.Time = at
+		if t, ok := open[j.ID]; ok {
+			j.take(t)
+			delete(open, j.ID)
+		}
 		found = append(found, j)
 	}
 	return found, cursor, sc.Err()

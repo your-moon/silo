@@ -8,6 +8,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- A web app on the pool server that says why CI is slow. **Pipelines** splits each pipeline into waiting for a runner
+  and running, names the largest reason and draws its jobs on a time axis; **Queue** shows which runners jobs wait for
+  and at what hour. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
+  an older agent have none. Light and dark, and usable on a phone.
 - `GET /metrics` on `silo serve`: zero-dependency Prometheus text-format (0.0.4) metrics covering hosts, scan age,
   alerts, PSI I/O pressure, disk usage/headroom/growth/days-to-full, owner budgets, remote build cache counters,
   `silo memo` hits/savings, and warm database status.
@@ -21,6 +25,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The pool's pages are now an app that needs JavaScript. `/` is Pipelines; the list of hosts moved to `/hosts`, with
+  its filters at `/hosts?group=NAME&q=text`. `silo report` is still one file without a script.
 - `silo serve` now locks snapshot writes and compactions per host instead of behind one global mutex, and applies
   per-route read/write deadlines (60 s for API/HTML routes, 5 min for `/gradle/cache/`, `/go/cache/` and
   `/download/silo`) so large artifact transfers are not cut off at 60 s.

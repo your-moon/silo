@@ -89,7 +89,7 @@ func TestParseJournalStringAndByteArrayMessages(t *testing.T) {
 		jline(t, bytesMsg, "s=3", 1_765_000_200_000_000) +
 		"not json\n" +
 		jline(t, "Checking for jobs... nothing", "s=4", 1_765_000_300_000_000)
-	got, cur, err := ParseJournal(strings.NewReader(in))
+	got, cur, err := ParseJournal(strings.NewReader(in), map[int64]Taken{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +213,89 @@ func TestMergeRetention(t *testing.T) {
 	got, added := Merge(old, []Job{{ID: 3, Time: now}, {ID: 2, Time: now.Add(-29 * 24 * time.Hour)}}, now)
 	if len(got) != 2 || got[0].ID != 2 || got[1].ID != 3 || added != 1 {
 		t.Fatalf("%+v added %d: want jobs 2,3 (31 d old job dropped, id 2 not new)", got, added)
+	}
+}
+
+const takenLine = `Added job to processing list  gitlab_user_id=7 job=4101 namespace_id=301 pipeline_id=3001 project=201 project_full_path=acme/lint-bot queue_depth=3 queue_size=12 repo_url=https://gitlab.example.com/acme/lint-bot.git runner=r-ci-1 runner_name=ci-1-shell time_in_queue_seconds=94.25`
+
+func TestParseTaken(t *testing.T) {
+	got, ok := ParseTaken(colour(takenLine))
+	if !ok || got.ID != 4101 || got.QueueS != 94.25 || got.QueueSize != 12 {
+		t.Fatalf("%v %+v", ok, got)
+	}
+	for _, m := range []string{
+		strings.Replace(takenLine, "Added job to", "Removed job from", 1),
+		strings.Replace(takenLine, "94.25", "-1", 1), strings.Replace(takenLine, "94.25", "NaN", 1), strings.Replace(takenLine, "94.25", "9e12", 1),
+		strings.Replace(takenLine, " time_in_queue_seconds=94.25", "", 1), // a runner too old to log it
+		realLine,
+	} {
+		if got, ok := ParseTaken(m); ok {
+			t.Errorf("%q parsed as %+v", m, got)
+		}
+	}
+}
+
+// A job is taken in one read of the journal and ends in a later one: its wait must not be lost in between.
+func TestCollectJoinsTheWaitAcrossReads(t *testing.T) {
+	dir := t.TempDir()
+	s := Store{Dir: dir}
+	at := time.UnixMicro(1_765_000_000_000_000).UTC()
+	f := &fakeJournal{lines: []string{jline(t, takenLine, "s=1", at.UnixMicro())}}
+	res, err := s.Collect(context.Background(), f.src, at.Add(time.Minute))
+	if err != nil || len(res.New) != 0 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	f.lines = append(f.lines, jline(t, realLine, "s=2", at.Add(10*time.Second).UnixMicro()),
+		jline(t, strings.Replace(realLine, "job=4101", "job=4102", 1), "s=3", at.Add(20*time.Second).UnixMicro()))
+	if res, err = s.Collect(context.Background(), f.src, at.Add(16*time.Minute)); err != nil || len(res.New) != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if j := res.New[0]; !j.QueueKnown || j.QueueS != 94.25 || j.QueueSize != 12 {
+		t.Errorf("the wait was lost between two reads: %+v", j)
+	}
+	if j := res.New[1]; j.QueueKnown {
+		t.Errorf("no line said how long 4102 waited: %+v", j)
+	}
+	if _, err := os.Stat(filepath.Join(dir, OpenFile)); !os.IsNotExist(err) {
+		t.Errorf("nothing is running, but %s is still there (%v)", OpenFile, err)
+	}
+}
+
+// A record from before the wait was read: reading the journal again fills it in, and never takes a wait away.
+func TestReadingTheJournalAgainFillsInTheWait(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	at := time.UnixMicro(1_765_000_000_000_000).UTC()
+	old, _ := ParseLine(realLine)
+	old.Time = at.Add(10 * time.Second)
+	if _, err := s.Add([]Job{old}, at); err != nil {
+		t.Fatal(err)
+	}
+	taken, done := jline(t, takenLine, "s=1", at.UnixMicro()), jline(t, realLine, "s=2", old.Time.UnixMicro())
+	read := func(lines ...string) []Job {
+		t.Helper()
+		if err := os.Remove(filepath.Join(s.Dir, CursorFile)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		res, err := s.Collect(context.Background(), (&fakeJournal{lines: lines}).src, at.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.New
+	}
+	if n := read(taken, done); len(n) != 1 || n[0].QueueS != 94.25 {
+		t.Errorf("the server must learn the wait too: %+v", n)
+	}
+	if n := read(done); len(n) != 0 {
+		t.Errorf("a read without the wait says nothing new: %+v", n)
+	}
+	if js, err := s.Load(); err != nil || len(js) != 1 || !js[0].QueueKnown || js[0].QueueS != 94.25 {
+		t.Errorf("%v %+v", err, js)
+	}
+}
+
+func TestParseLineKeepsTheFailureReason(t *testing.T) {
+	j, ok := ParseLine(`Job failed: exit status 1  duration_s=3 exit_code=1 failure_reason=script_failure job=9 job-status=failed project=2`)
+	if !ok || j.FailureReason != "script_failure" {
+		t.Fatalf("%v %+v", ok, j)
 	}
 }

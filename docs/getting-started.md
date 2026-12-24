@@ -129,7 +129,7 @@ SILO_ENROLL_TOKEN=$(cat enroll-token) ./silo join --server http://127.0.0.1:4180
 ```
 
 `join` stores this host's own token in `./token`. `scan --server` fetches the host's config from the server (falling
-back to `--config`), scans, and pushes the snapshot. Open `http://127.0.0.1:4180/` for the fleet page and
+back to `--config`), scans, and pushes the snapshot. Open `http://127.0.0.1:4180/` for the web app and
 `/hosts/<name>` for one host. A host the server's `fleet.yaml` does not list runs in observe mode: it never
 deletes.
 
