@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/your-moon/silo/internal/jobs"
+	"github.com/your-moon/silo/internal/pulse"
 	"github.com/your-moon/silo/internal/scan"
 )
 
@@ -184,8 +186,8 @@ func TestTheFirstPageNamesTheWaitingJobs(t *testing.T) {
 		case "/api/v4/projects":
 			w.Write([]byte(`[{"id":7,"path_with_namespace":"acme/api"}]`))
 		case "/api/graphql":
-			w.Write([]byte(`[{"data":{"project":{"jobs":{"nodes":[{"id":"gid://gitlab/Ci::Build/5","name":"unit-tests","stuck":true,"tags":["light"],` +
-				`"queuedAt":"2026-01-01T00:00:00Z","pipeline":{"id":"gid://gitlab/Ci::Pipeline/60","ref":"main"}}]}}}}]`))
+			w.Write([]byte(`{"data":{"project":{"jobs":{"nodes":[{"id":"gid://gitlab/Ci::Build/5","name":"unit-tests","stuck":true,"tags":["light"],` +
+				`"queuedAt":"2026-01-01T00:00:00Z","pipeline":{"id":"gid://gitlab/Ci::Pipeline/60","ref":"main"}}]}}}}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -212,5 +214,28 @@ func TestTheFirstPageNamesTheWaitingJobs(t *testing.T) {
 	if body := ask(); !strings.Contains(body, `"Known":true,"On":true`) || !strings.Contains(body, `"Waiting":0,"Stuck":1`) || !strings.Contains(body, `"Jobs":["unit-tests"]`) ||
 		!strings.Contains(body, `"Link":"`+gl.URL+`/acme/api/-/pipelines/60","Known":false`) {
 		t.Errorf("%s", body)
+	}
+}
+
+// A project with a pipeline that still goes is asked about every round, so Silo has to name it.
+func TestProjectsWithAPipelineStillGoingAreNamed(t *testing.T) {
+	srv, ts := newServer(t)
+	job := func(id, pipeline int64, project string) jobs.Taken {
+		return jobs.Taken{ID: id, PipelineID: pipeline, ProjectID: pipeline, Project: project, RunnerName: "big", Time: now.Add(-time.Minute)}
+	}
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) {
+		s.Jobs = []jobs.Job{{ID: 1, PipelineID: 8, ProjectID: 8, Project: "acme/done", Status: "success", RunnerName: "big", DurationS: 60, Time: now.Add(-time.Hour)}}
+	}))
+	req, _ := json.Marshal(pulse.Message{Host: "ci-1", Live: pulse.Live{Time: now, Running: []jobs.Taken{job(2, 9, "acme/going")}}})
+	r, _ := http.NewRequest("POST", ts.URL+"/api/v1/pulse", bytes.NewReader(req))
+	r.Header.Set("Authorization", "Bearer s3cret")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil || resp.StatusCode != 204 {
+		t.Fatal(err, resp.Status)
+	}
+	os.Chtimes(filepath.Join(srv.Data, "ci-1", pulse.LiveFile), now, now)
+	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
+	if got := srv.GitLab.Open(); len(got) != 1 || got[0].ID != 9 || got[0].Path != "acme/going" {
+		t.Errorf("%+v", got)
 	}
 }

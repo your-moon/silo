@@ -29,7 +29,7 @@ func TestWaitingJobsAreGroupedAndSayWhatTheyWaitFor(t *testing.T) {
 	job := func(id, pipeline int64, min int, stuck bool, tags ...string) gl.Pending {
 		return gl.Pending{ProjectID: 7, Project: "acme/api", PipelineID: pipeline, JobID: id, Name: "j", Tags: tags, Stuck: stuck, Since: ago(min), Ref: "main", By: "Ana Example"}
 	}
-	q := gl.Queue{At: ago(1), Jobs: []gl.Pending{
+	q := gl.Queue{At: ago(1), Heard: ago(1), Jobs: []gl.Pending{
 		job(10, 100, 3, false, "docker"), job(11, 100, 3, false, "docker"),
 		job(12, 101, 9, false, "big"),
 		job(13, 102, 2, false, "small"),
@@ -70,7 +70,11 @@ func TestWaitingJobsAreGroupedAndSayWhatTheyWaitFor(t *testing.T) {
 	if g := by[104]; len(g.Hosts) != 0 || g.Ahead != 0 {
 		t.Errorf("no server here ran that tag: %+v", g)
 	}
-	q.At = ago(5)
+	q.At = ago(4) // one project has not answered for a while, the others just did
+	if pg := ask(q); !pg.Known || pg.AskedS != 240 {
+		t.Errorf("%+v", pg)
+	}
+	q.At, q.Heard = ago(5), ago(5)
 	if pg := ask(q); pg.Known || len(pg.Groups) != 0 || pg.AskedS != 300 {
 		t.Errorf("an old answer is not what waits now: %+v", pg)
 	}

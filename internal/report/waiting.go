@@ -11,7 +11,7 @@ import (
 	gl "github.com/your-moon/silo/internal/gitlab"
 )
 
-// waitingFresh is how old GitLab's answer may be and still be listed as what waits now.
+// waitingFresh is how long GitLab may answer nothing before its list no longer counts as what waits now.
 const waitingFresh = 2 * time.Minute
 
 // waitingGroup is the jobs of one pipeline that wait for the same reason.
@@ -118,7 +118,7 @@ func Waiting(q gl.Queue, asked string, on bool, hd []ci.HostData, lives map[stri
 	if !q.At.IsZero() {
 		pg.AskedS = max(0, now.Sub(q.At).Seconds())
 	}
-	if q.At.IsZero() || now.Sub(q.At) > waitingFresh {
+	if q.Heard.IsZero() || now.Sub(q.Heard) > waitingFresh {
 		return pg
 	}
 	pg.Known, pg.Partial, pg.Capped = true, q.Partial, q.Capped

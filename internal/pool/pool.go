@@ -114,7 +114,23 @@ func (s *Server) AskGitLab(token func() (string, error)) {
 		}
 		return out
 	}
+	r.Open = s.openProjects
 	s.GitLab = r
+}
+
+// openProjects are those with a pipeline that still runs or that GitLab has not finished, so a job of theirs may wait.
+func (s *Server) openProjects() []gitlab.Project {
+	var out []gitlab.Project
+	seen := map[int64]bool{}
+	for _, p := range s.allPipelines(s.current()) {
+		i, told := s.GitLab.Get(p.ProjectID, p.ID)
+		going := p.Running || told && !i.Settled() && s.Now().Sub(p.End) < 24*time.Hour
+		if going && p.ProjectID > 0 && !seen[p.ProjectID] && strings.Contains(p.Project, "/") {
+			seen[p.ProjectID] = true
+			out = append(out, gitlab.Project{ID: p.ProjectID, Path: p.Project})
+		}
+	}
+	return out
 }
 
 // told is what GitLab said about a pipeline, empty when it was not asked.

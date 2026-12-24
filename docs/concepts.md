@@ -279,10 +279,16 @@ The headline counts those jobs.
 - "Queued before it" counts older waiting jobs that can go to one of the same servers. GitLab does not promise that
   order: a shared runner shares its slots between projects.
 
-Every 25 seconds the server lists the projects with activity in the last 48 hours (the 100 most recent ones) and those
-that had a job waiting, and asks each for its `pending` jobs, at most 200 per project. A job shows from the next round
-on, and the answer is not written to disk. If GitLab has not answered for two minutes, or there is no token, the page
-keeps the runners' count and says that the names are unknown.
+GitLab names the `pending` jobs of one project per request, so the server asks project by project, four at a time.
+Every 25 seconds it lists the projects with activity in the last 48 hours (the 100 most recent ones) and asks about 30
+of them: first every one where a job waits or a pipeline is still going, then the others in turns, so that all are
+asked within about two minutes (longer when many are busy). The first round after a start asks all of them. At most
+200 jobs are read per project.
+
+The list puts together the last answer of every project, so a job in a quiet project may take those two minutes to
+show. A project that cannot be asked keeps its answer for five minutes. "GitLab asked" is the age of the oldest answer
+on the list. The answers are not written to disk. If GitLab has answered nothing for two minutes, or there is no token,
+the page keeps the runners' count and says that the names are unknown, with GitLab's own words when it refused.
 
 ### Why a job waited
 
