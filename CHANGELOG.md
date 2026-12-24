@@ -35,6 +35,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Failed CI jobs were never recorded: the runner logs them as `WARNING: Job failed` (or `ERROR:`), and only lines
+  starting with `Job failed` were read. Job counts, failure counts and pipelines now include them.
 - `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still
   below its reserve, or when `--max-delete` / sandbox / re-check skips left a disk short. Such a run is now
   `below` (the warning state on the host page) and raises an `apply-below` alert (with `apply-error` for

@@ -90,6 +90,10 @@ func StripANSI(s string) string { return reANSI.ReplaceAllString(s, "") }
 // ParseLine parses one journal MESSAGE. ok is false for anything that is not a finished-job line.
 func ParseLine(msg string) (Job, bool) {
 	msg = strings.TrimSpace(StripANSI(msg))
+	// The runner logs a failed job as a warning, or as an error when the runner itself failed, and says so in front.
+	for _, level := range []string{"WARNING: ", "ERROR: "} {
+		msg = strings.TrimPrefix(msg, level)
+	}
 	var finished string
 	switch {
 	case strings.HasPrefix(msg, "Job succeeded"):

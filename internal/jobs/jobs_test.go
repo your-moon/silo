@@ -293,6 +293,23 @@ func TestReadingTheJournalAgainFillsInTheWait(t *testing.T) {
 	}
 }
 
+// The runner's logger puts the level in front of everything above info, which is how every failed job is logged.
+func TestParseFailedJobsAsTheRunnerLogsThem(t *testing.T) {
+	const rest = `  duration_s=70.07 error=exit status 3 exit_code=3 failure_reason=script_failure gitlab_user_id=7 job=4103 job-status=failed namespace_id=301 pipeline_id=3001 project=201 project_full_path=acme/lint-bot runner=r-ci-1 runner_name=ci-1-shell`
+	for _, head := range []string{"WARNING: Job failed: exit status 3", "ERROR: Job failed (system failure): prepare environment: exit status 1."} {
+		for _, line := range []string{head + rest, "\x1b[0;33m" + strings.ReplaceAll(head+rest, "=", "\x1b[0;m=")} {
+			j, ok := ParseLine(line)
+			want := Job{ID: 4103, ProjectID: 201, Project: "acme/lint-bot", Status: "failed", FailureReason: "script_failure", DurationS: 70.07, Runner: "r-ci-1", RunnerName: "ci-1-shell", PipelineID: 3001}
+			if !ok || j != want {
+				t.Errorf("%q: %v %+v", line, ok, j)
+			}
+		}
+	}
+	if j, ok := ParseLine("WARNING: Checking for jobs... failed" + rest); ok {
+		t.Errorf("not a finished job: %+v", j)
+	}
+}
+
 func TestParseLineKeepsTheFailureReason(t *testing.T) {
 	j, ok := ParseLine(`Job failed: exit status 1  duration_s=3 exit_code=1 failure_reason=script_failure job=9 job-status=failed project=2`)
 	if !ok || j.FailureReason != "script_failure" {
