@@ -45,6 +45,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- Cleanup keeps warm cache. A disk below its reserve gets it back from anything it may evict, as before, but the margin
+  on top (a quarter of the reserve, at least 5 GiB) now comes only from data nobody used for a day. Before, a disk
+  2 GiB short could lose every Go build file older than two hours, and the next jobs compiled from nothing.
 - The pool's pages are now an app that needs JavaScript. `/` is Pipelines; the list of hosts moved to `/hosts`, with
   its filters at `/hosts?group=NAME&q=text`. `silo report` is still one file without a script.
 - `silo serve` now locks snapshot writes and compactions per host instead of behind one global mutex, and applies

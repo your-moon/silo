@@ -92,6 +92,42 @@ func TestPlanActsOnlyBelowHeadroom(t *testing.T) {
 	}
 }
 
+// 2026-12-24: a disk 2.2 GiB below its reserve had 4.4 GiB of Go build files idle for a day. The cleanup took
+// those, and 5.4 GiB used 2 hours earlier for the margin on top; every Go job after it compiled from nothing.
+func TestTheMarginAboveTheReserveIsNotBuiltFromWarmBytes(t *testing.T) {
+	// cumulative GiB idle >= 2h, 1d, 3d, 7d, 14d, 30d
+	it := dirItem("go-build", "files", 98*GiB/10, 44*GiB/10, 0, 0, 0, 0)
+	h := Headroom{MinFree: 25 * GiB, Keep: 25 * GiB, Hysteresis: 25 * GiB / 4}
+	short := scan.Disk{Mount: "/", Size: 234 * GiB, Used: 2112 * GiB / 10, Free: 228 * GiB / 10}
+	dp := Build(snap(short, it), headroomOpts(h)).Disks[0]
+	if cut := EvictCutoffs(dp.Picked)[it.ID]; cut != 24*time.Hour {
+		t.Errorf("cutoff %v, want 24h: files used 2 h ago must survive when a day's idle files reach the reserve", cut)
+	}
+	if !dp.Reachable || dp.Gap != 0 {
+		t.Errorf("reachable %v gap %d: the reserve is reached, only the margin is smaller", dp.Reachable, dp.Gap)
+	}
+
+	// With too few idle bytes the reserve still wins: a full disk fails builds, a cold cache only slows them.
+	fuller := scan.Disk{Mount: "/", Size: 234 * GiB, Used: 214 * GiB, Free: 20 * GiB}
+	dp = Build(snap(fuller, it), headroomOpts(h)).Disks[0]
+	if cut := EvictCutoffs(dp.Picked)[it.ID]; cut != 2*time.Hour {
+		t.Errorf("cutoff %v, want 2h: 4.4 GiB idle for a day cannot bring 20 GiB free back to 25", cut)
+	}
+}
+
+// Idle data further down the ranking still builds the margin after warm data was passed over.
+func TestThePickGoesOnPastWarmItemsToIdleOnes(t *testing.T) {
+	warm := item("warm", 8, 20) // weight 4 -> ranks above the image below
+	warm.Kind = scan.KindDir
+	warm.Path = "/c/warm"
+	old := item("old", 5, 200)
+	cands := []Candidate{{Item: warm, Reclaim: 8 * GiB, Score: 9}, {Item: old, Reclaim: 5 * GiB, Score: 1}}
+	picked, got := PickKeepingWarm(cands, 4*GiB, 0, now)
+	if len(picked) != 1 || picked[0].Item.Name != "old" || got != 5*GiB {
+		t.Errorf("picked %s (%d bytes), want only the idle one", names(picked), got)
+	}
+}
+
 func TestBucketPickIsCumulativeNotDoubleCounted(t *testing.T) {
 	// 30d: 5, 14d: 10, 7d: 20, 3d: 30, 1d: 40, 2h: 50 (cumulative GiB)
 	it := dirItem("go", "files", 50*GiB, 40*GiB, 30*GiB, 20*GiB, 10*GiB, 5*GiB)

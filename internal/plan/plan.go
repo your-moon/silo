@@ -60,12 +60,12 @@ type DiskPlan struct {
 	TargetPct    float64
 	Headroom     *Headroom // nil when the plan has none for this disk
 	Over         bool
-	Need         int64 // bytes to free to reach the target
+	Need         int64 // bytes to free to reach the target; the part above MustBytes comes from idle data only
 	Picked       []Candidate
 	Reclaim      int64
 	ProjectedPct float64
 	Reachable    bool
-	Gap          int64 // bytes still missing when not reachable
+	Gap          int64 // bytes still missing for the reserve when not reachable
 	Protected    []Excluded
 	Commands     []string
 }
@@ -181,11 +181,12 @@ func planDisk(snap *scan.Snapshot, d scan.Disk, o Options) DiskPlan {
 	if !dp.Over {
 		return dp
 	}
-	dp.Picked, dp.Reclaim = Pick(cands, dp.Need)
+	must := MustBytes(d, dp.Headroom, o.TargetPct)
+	dp.Picked, dp.Reclaim = PickKeepingWarm(cands, dp.Need, must, o.Now)
 	dp.ProjectedPct = 100 * float64(d.Used-dp.Reclaim) / float64(total)
-	if dp.Reclaim < dp.Need {
+	if dp.Reclaim < must {
 		dp.Reachable = false
-		dp.Gap = dp.Need - dp.Reclaim
+		dp.Gap = must - dp.Reclaim
 	}
 	dp.Commands = Commands(dp.Picked, o)
 	return dp
