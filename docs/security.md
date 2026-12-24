@@ -71,6 +71,19 @@ What you must do:
   ```
 - Turn off the legacy shared token with `--no-legacy-token` once every host has joined.
 
+## The GitLab reading token
+
+`silo serve --gitlab-token-file FILE` is optional. Without it Silo asks GitLab nothing about pipelines.
+
+- **Give it `read_api` and nothing more**, best as a token of a bot user or a group that sees only the projects your
+  runners serve. Silo sends `GET` requests only, to `gitlab_url`, over https (or to localhost), and follows no redirect.
+- Keep the file at mode 0640 root:silo. On a host whose CI jobs may use Docker, a job can read any file of that host:
+  run the pool server on another machine, or accept that such a job can read what the token can.
+- The answers are kept in `DATA/gitlab.json`: titles of merge requests and commits, branches, job names, results. No
+  names of people are kept.
+- **Titles and branches then show to everyone who can open the dashboard**, which has no login, whatever their rights
+  in GitLab are.
+
 ## Job-token verification
 
 `silo memo` and the Gradle build cache identify the calling project by asking GitLab.

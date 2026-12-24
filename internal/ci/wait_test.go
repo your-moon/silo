@@ -70,7 +70,7 @@ func TestARunningJobHoldsItsSlotUntilNow(t *testing.T) {
 		t.Fatalf("%v %+v", ok, w)
 	}
 	ps := Pipelines([]HostData{h}, pnow, Window)
-	if len(ps) != 1 || !ps[0].Running || ps[0].Failed || !ps[0].End.Equal(pnow) || len(ps[0].Jobs) != 2 || ps[0].Jobs[1].RunS != 60 || ps[0].Jobs[1].Status != StatusRunning {
+	if len(ps) != 1 || !ps[0].Running || ps[0].Status == Failed || !ps[0].End.Equal(pnow) || len(ps[0].Jobs) != 2 || ps[0].Jobs[1].RunS != 60 || ps[0].Jobs[1].Status != StatusRunning {
 		t.Fatalf("%+v", ps)
 	}
 	h.Jobs = append(h.Jobs, pj(9, 50, "big", 49, 59, 60)) // its end arrived with a scan, the live file is a minute behind

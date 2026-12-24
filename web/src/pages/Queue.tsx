@@ -15,14 +15,13 @@ export default function Queue() {
   return (
     <Page title="Queue" wide data={data} controls={<Show when={data.v}>{(v) => <Lag of={v().Fresh} />}</Show>}>
       <Show when={data.v!.AnyWait} fallback={<p class="empty">Queue times are not recorded yet. They start once silo is updated on the runner hosts.</p>}>
-        <div class="lede2">
-          <h2>When jobs queue</h2>
-          <p>Each square is an hour. The stronger it is, the longer jobs waited in it.</p>
+        <div class="queue-top">
+          <p>Each dot is an hour. The bigger it is, the longer jobs waited in it.</p>
           <div class="heat-key" aria-hidden="true"><span>no wait</span><For each={[0, 10, 60, 300, 900, 1800]}>{(s) => <i style={{ "--a": heat(s) }} title={dur(s)} />}</For><span>30m</span></div>
         </div>
         <For each={runners()}>{(r) => <Runner r={r} from={Date.parse(data.v!.From)} />}</For>
         <Show when={projects().length}>
-          <div class="lede2 next"><h2>Who waits</h2><p>Total time their jobs stood in line, last 7 days.</p></div>
+          <section class="screen"><h2>Who waits</h2><p>Total time their jobs stood in line, last 7 days.</p>
           <ul class="who">
             <For each={projects()}>
               {(p) => (
@@ -36,7 +35,7 @@ export default function Queue() {
                 </li>
               )}
             </For>
-          </ul>
+          </ul></section>
         </Show>
       </Show>
     </Page>
@@ -59,7 +58,7 @@ function Runner(props: { r: RunnerQueue; from: number }) {
   const [over, setOver] = createSignal(-1);
   const h = () => props.r.Hours[over()];
   return (
-    <section class="rq">
+    <section class="screen rq">
       <div class="rq-say">
         <h3>{props.r.Runner}</h3>
         <p>{props.r.Host}</p>

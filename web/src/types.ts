@@ -7,16 +7,23 @@ export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string }
 
 export type Seg = { Kind: "run" | "wait" | "idle"; S: number };
 export type Job = {
-  ID: number; Link: string; Runner: string; Host: string; Failed: boolean; Running: boolean; FailureReason: string;
-  Q: number; S: number; E: number; WaitS: number; RunS: number; WaitKnown: boolean; QueueSize: number;
+  ID: number; Link: string; Runner: string; Host: string; Name: string; Stage: string; Failed: boolean; Allowed: boolean; Canceled: boolean; Running: boolean;
+  FailureReason: string; Q: number; S: number; E: number; WaitS: number; RunS: number; WaitKnown: boolean; QueueSize: number;
 };
+export type Status = "passed" | "warned" | "failed" | "canceled" | "manual" | "running";
 export type Pipeline = {
-  ID: number; Link: string; Project: string; Failed: boolean; Running: boolean; WaitKnown: boolean; Start: string; End: string;
+  ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; Start: string; End: string;
   ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;
 };
+export type Twice = { SHA: string; Pipelines: number[]; Jobs: string[]; S: number };
+/** A merge request with all its pipelines, or a commit without one. Its times are those of all of them on one clock. */
+export type Change = {
+  Key: string; Project: string; Title: string; MR: { IID: number; Link: string; Branch: string } | null; Status: Status; WaitKnown: boolean; Running: boolean;
+  Start: string; End: string; ActiveS: number; RunS: number; WaitS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Twice: List<Twice>; Pipelines: Pipeline[];
+};
 export type PipelinesPage = {
-  Pipelines: Pipeline[]; Matching: number; Total: number; Projects: List<{ Name: string; Pipelines: number }>; AnyWait: boolean; Fresh: Fresh;
-  From: string; Hours: List<Hour>;
+  Changes: Change[]; Matching: number; Total: number; Pipelines: number; GitLab: { On: boolean; Error: string; Left: number };
+  Projects: List<{ Name: string; Pipelines: number }>; AnyWait: boolean; Fresh: Fresh; From: string; Hours: List<Hour>;
 };
 /** What all jobs together did in one hour. */
 export type Hour = { WaitS: number; RunS: number; Jobs: number };
@@ -96,7 +103,7 @@ export type CachesPage = {
 /** One point of a server's load. All but T, Load1 and Jobs are percentages. */
 export type Point = { T: number; CPU: number; IOWait: number; Steal: number; PCPU: number; PMem: number; PIO: number; Load1: number; Mem: number; Jobs: number };
 export type Holder = {
-  ID: number; PipelineID: number; Link: string; Project: string; Runner: string; Status: string; HeldS: number; From: number; To: number; Same: boolean;
+  ID: number; PipelineID: number; Name: string; Link: string; Project: string; Runner: string; Status: string; HeldS: number; From: number; To: number; Same: boolean;
 };
 export type Wait = {
   JobID: number; Host: string; S: number; Slots: number; Limit: number; FullS: number; LimitS: number; FreeS: number; Ahead: number; Later: number;
@@ -106,10 +113,12 @@ export type Ran = Point & { JobID: number; Known: number };
 export type PipelineDetail = {
   ID: number; Waits: Wait[]; Ran: Ran[]; Servers: { Host: string; Cores: number; MemB: number; Since: string | null; Points: List<Point> }[];
 };
-export type RunningJob = { ID: number; PipelineID: number; Link: string; Project: string; Runner: string; RunS: number; WaitS: number };
+/** A job of the last hour, for the picture of the slots. From and To are unix seconds; a running one ends now. */
+export type Recent = { ID: number; PipelineID: number; Name: string; Project: string; Failed: boolean; Canceled: boolean; From: number; To: number; WaitS: number; Running: boolean };
+export type RunningJob = { ID: number; PipelineID: number; Name: string; Link: string; Project: string; Runner: string; RunS: number; WaitS: number };
 export type Server = {
   Host: string; Pulse: boolean; Fresh: boolean; AgeS: number; Cores: number; CPUModel: string; MemB: number; SwapB: number; OS: string; Kernel: string; UpS: number;
-  Now: Point | null; Mem: number; Procs: List<{ name: string; n: number; cores: number; mem: number }>; Slots: number; Running: RunningJob[];
+  Now: Point | null; Mem: number; Procs: List<{ name: string; n: number; cores: number; mem: number }>; Slots: number; Running: RunningJob[]; Recent: Recent[];
   Limits: List<{ Name: string; Limit: number; Busy: number }>; Waiting: number; TakenS: number; LastEndS: number; Jobs24: number; Failed24: number; WaitS24: number;
   Disks: List<{ Mount: string; Used: number; Size: number; Free: number; Pct: number }>; Points: List<Point>; Since: string | null; Notes: List<string>;
 };

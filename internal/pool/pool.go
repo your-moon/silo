@@ -27,6 +27,7 @@ import (
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/fleet"
+	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/hosts"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/jobs"
@@ -70,6 +71,8 @@ type Server struct {
 	Memo            *memo.Service       // DATA/memo, job tokens verified against fleet.yaml gitlab_url
 	BuildCache      *buildcache.Service // build_cache.dir of the serve config: remote build cache (Gradle); nil = off
 
+	GitLab *gitlab.Reader // asks fleet.yaml's gitlab_url about pipelines; nil without a token
+
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]*sync.Mutex // per-host store lock (save + compact)
 	mu          sync.Mutex
@@ -95,6 +98,29 @@ func New(data, token string, cfg *config.Config) *Server {
 	s.Alerts.Routes = s.routes
 	s.Alerts.Firing = s.firing
 	return s
+}
+
+// AskGitLab makes the server read titles, branches, job names and results from GitLab. token is called before every
+// round of questions. Serve runs it.
+func (s *Server) AskGitLab(token func() (string, error)) {
+	r := gitlab.New(filepath.Join(s.Data, "gitlab.json"))
+	r.Base, r.Token, r.Now = s.gitlabURL, token, func() time.Time { return s.Now() }
+	r.Want = func() []gitlab.Ref {
+		var out []gitlab.Ref
+		for _, p := range s.allPipelines(s.current()) {
+			if p.ProjectID > 0 {
+				out = append(out, gitlab.Ref{Project: p.ProjectID, Pipeline: p.ID, End: p.End})
+			}
+		}
+		return out
+	}
+	s.GitLab = r
+}
+
+// jobName is what GitLab calls a job, empty when it was not asked.
+func (s *Server) jobName(project, pipeline, job int64) string {
+	i, _ := s.GitLab.Get(project, pipeline)
+	return i.Jobs[job].Name
 }
 
 // gitlabURL is gitlab_url of the current fleet.yaml (empty without one).
@@ -177,6 +203,9 @@ func withDeadlines(next http.Handler) http.Handler {
 func (s *Server) Serve(ctx context.Context, addrs []string) error {
 	go s.Alerts.Run(ctx, time.Minute)
 	go s.warm()
+	if s.GitLab != nil {
+		go s.GitLab.Run(ctx)
+	}
 	srv := &http.Server{
 		Handler:           withDeadlines(s.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -415,6 +444,7 @@ type fleetView struct {
 
 	pipeOnce  sync.Once
 	pipelines []ci.Pipeline // of the last ci.Window, newest first: built when first asked for
+	changes   []ci.Change   // the same, put together by merge request or commit
 	activity  []ci.ActivityHour
 }
 

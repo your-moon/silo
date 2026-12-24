@@ -8,6 +8,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `silo serve --gitlab-token-file`: with a read-only GitLab token (`read_api`) the pipelines of one merge request, and
+  the one after its merge, are one line under its title, with branch, job names and the result GitLab gives. A commit
+  that ran in two pipelines at the same time is named, with the slot time the copies took.
+- Pipelines opens with the last hour of every runner slot: what ran, what runs, how many jobs are in line, and the CPU
+  underneath.
+- The app has a design of its own.
 - Why a job waited: opening a pipeline shows the jobs that held the host's slots meanwhile, a row per slot, how many
   got one first, and whether the host's `concurrent` or the runner's `limit` was the reason. Running pipelines are listed
   with their time so far.
@@ -42,6 +48,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A canceled job no longer counts as failed.
 - A host whose `silo` user may not read the runner journal looked like one without jobs: with `-o json` `journalctl`
   prints no hint. The scan now says so again.
 - Failed CI jobs were never recorded: the runner logs them as `WARNING: Job failed` (or `ERROR:`), and only lines

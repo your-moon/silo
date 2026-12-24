@@ -241,7 +241,7 @@ func Projects(hs []HostData, now time.Time, window time.Duration, pools map[stri
 			st.Jobs++
 			if j.OK() {
 				a.dur[rk] = append(a.dur[rk], j.DurationS)
-			} else {
+			} else if j.Failed() {
 				a.row.Failed++
 				st.Failed++
 			}

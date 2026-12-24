@@ -108,6 +108,12 @@ func (j *Job) take(t Taken) {
 // OK is true for a job that passed.
 func (j Job) OK() bool { return j.Status == "success" }
 
+// Canceled is true for a job somebody, or a newer pipeline, stopped. The runner logs it as failed.
+func (j Job) Canceled() bool { return j.Status == "canceled" || j.FailureReason == "job_canceled" }
+
+// Failed is true for a job that ended badly by itself.
+func (j Job) Failed() bool { return !j.OK() && !j.Canceled() }
+
 var reANSI = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]")
 
 // StripANSI removes colour codes: the runner's logger colours keys, so `duration_s=7.57` reaches the journal as

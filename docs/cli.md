@@ -118,6 +118,7 @@ See [deployment](deployment.md#the-pool-server).
 | `--data DIR` | none | Directory holding one sub-directory of snapshots per host. Required. |
 | `--enroll-token-file FILE` | none | The enroll token that lets a host join (`GET /install.sh`, `POST /api/v1/join`). |
 | `--token-file FILE` | none | The legacy shared push token, accepted for hosts that have not joined. Either this or `--enroll-token-file` is required. |
+| `--gitlab-token-file FILE` | none | A GitLab token with the `read_api` scope, sent only to `gitlab_url` of `fleet.yaml` and only over https. With it the Pipelines page puts the pipelines of a merge request together and shows its title, its branch, the job names and the result GitLab gives. Read again before every round of questions, so it can be replaced in place. |
 | `--no-legacy-token` | off | Refuse the shared token even for hosts that have not joined. |
 | `--fleet FILE` | none | `fleet.yaml`: central config per host, reloaded when the file changes. |
 | `--binary FILE` | this executable | File served at `/download/silo` (linux/amd64 servers only by default). |

@@ -93,13 +93,15 @@ func TestAPulseShowsWhatRunsAndWhyItWaited(t *testing.T) {
 		t.Fatalf("%+v", x)
 	}
 	var pg struct {
-		Pipelines []struct {
-			ID      int64
-			Running bool
+		Changes []struct {
+			Pipelines []struct {
+				ID      int64
+				Running bool
+			}
 		}
 	}
 	ask("/api/v1/ui/pipelines", &pg)
-	if len(pg.Pipelines) != 2 || pg.Pipelines[0].ID != 60 || !pg.Pipelines[0].Running || pg.Pipelines[1].Running {
+	if len(pg.Changes) != 2 || pg.Changes[0].Pipelines[0].ID != 60 || !pg.Changes[0].Pipelines[0].Running || pg.Changes[1].Pipelines[0].Running {
 		t.Fatalf("what runs comes first: %+v", pg)
 	}
 	var d struct {

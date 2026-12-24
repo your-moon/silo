@@ -39,10 +39,10 @@ export function Week(props: { page: PipelinesPage }) {
   const h = () => hours()[over()];
 
   return (
-    <section class="week" aria-labelledby="week">
+    <section class="screen week" aria-labelledby="week">
       <div class="week-say">
         <h2 id="week">
-          <Show when={props.page.AnyWait} fallback={<><b>{dur(sum().run)}</b> of jobs this week</>}><b>{dur(sum().wait)}</b> lost waiting for a runner</Show>
+          <Show when={props.page.AnyWait} fallback={<><b>{dur(sum().run)}</b> of jobs this week</>}><b data-hot="">{dur(sum().wait)}</b> lost waiting for a runner</Show>
         </h2>
         <p>
           <Show when={props.page.AnyWait} fallback="Queue times are not recorded yet. They start once silo is updated on the runner hosts.">

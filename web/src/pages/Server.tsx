@@ -1,29 +1,11 @@
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { ago, dur, num, plural, size, split, time, when } from "../format";
 import { FULL, pct, room, SHORT, trouble } from "../load";
 import { trace } from "../timeline";
-import type { Point, RunningJob, Server } from "../types";
+import type { Point, Server } from "../types";
+import { Clock, inLine, type Over, Tracks } from "./Live";
 
 export const RANGES = [["1", "1 hour"], ["24", "24 hours"], ["168", "7 days"]] as const;
-
-/** The jobs in the slots now, and the slots nobody holds. */
-export function Slots(props: { s: Server; tick: number }) {
-  const free = () => Math.max(0, props.s.Slots - props.s.Running.length);
-  const Job = (p: { j: RunningJob }): JSX.Element => (
-    <a class="slot" href={p.j.PipelineID ? `/?open=${p.j.PipelineID}` : p.j.Link || undefined}>
-      <span class="slot-name"><i class="live-dot" /><b>{split(p.j.Project)[0] || `job #${p.j.ID}`}</b></span>
-      <span class="slot-time">{dur(p.j.RunS + props.tick)}</span>
-      <span class="slot-sub">#{p.j.ID}<Show when={p.j.Runner}> on {p.j.Runner}</Show></span>
-      <Show when={p.j.WaitS >= 10}><span class="slot-wait">waited {dur(p.j.WaitS)}</span></Show>
-    </a>
-  );
-  return (
-    <div class="slots">
-      <For each={props.s.Running}>{(j) => <Job j={j} />}</For>
-      <Show when={free() > 2} fallback={<For each={Array.from({ length: free() })}>{() => <div class="slot" data-free="">Free</div>}</For>}><div class="slot" data-free="">{free()} free</div></Show>
-    </div>
-  );
-}
 
 const CHARTS = [
   { key: "CPU", name: "CPU", of: (p: Point) => p.CPU },
@@ -126,8 +108,9 @@ export const Specs = (props: { s: Server }) => (
 /** One server in full. */
 export function ServerCard(props: { s: Server; from: number; to: number; hours: number; tick: number; link?: boolean; brief?: boolean }) {
   const s = () => props.s;
+  const [over, setOver] = createSignal<Over>();
   return (
-    <section class="server" data-brief={props.brief || undefined} aria-label={s().Host}>
+    <section class="screen server" data-brief={props.brief || undefined} aria-label={s().Host}>
       <header>
         <div>
           <Show when={props.link}><h2><a href={`/hosts/${encodeURIComponent(s().Host)}`}>{s().Host}</a></h2></Show>
@@ -140,11 +123,15 @@ export function ServerCard(props: { s: Server; from: number; to: number; hours: 
         <div class="server-say">
           <h3>{room(s())}</h3>
           <p>
-            <Show when={s().Waiting > 0 && s().TakenS < 1800}>{plural(s().Waiting, "job")} stood behind the last one it took, {ago(s().TakenS)} ago. </Show>
+            <Show when={inLine(s())}><span class="hot">{plural(s().Waiting, "job")} in line</span>, counted {ago(s().TakenS)} ago. </Show>
             {num(s().Jobs24)} jobs in 24 h, {num(s().Failed24)} failed, {dur(s().WaitS24)} waited.
           </p>
         </div>
-        <Slots s={s()} tick={props.tick} />
+        <div class="live-plot solo-plot" onPointerLeave={() => setOver(undefined)}>
+          <Tracks s={s()} now={props.to + props.tick} size={s().Slots > 4 ? "mid" : undefined} over={over()} point={setOver} />
+          <Clock now={props.to + props.tick} />
+          <p class="readout"><Show when={over()} fallback="Slots in the last hour.">{(o) => <><b>{split(o().j.Project)[0]} {o().j.Name}</b> #{o().j.ID}, {o().j.Running ? "running for" : o().j.Failed ? "failed after" : o().j.Canceled ? "canceled after" : "ran"} {dur((o().j.Running ? props.to + props.tick : o().j.To) - o().j.From)}<Show when={o().j.WaitS >= 1}>, <span class="hot">waited {dur(o().j.WaitS)}</span></Show></>}</Show></p>
+        </div>
       </Show>
       <Show when={s().Pulse}>
         <Show when={trouble(s().Now)}>{(t) => <p class="trouble">{t()}</p>}</Show>

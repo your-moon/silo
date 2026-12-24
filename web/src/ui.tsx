@@ -1,18 +1,18 @@
 import { createEffect, For, type JSX, type ParentProps, Show } from "solid-js";
 import { ago, dayParts } from "./format";
-import type { Alert, Chart, Fresh, Meter, Tone } from "./types";
+import type { Alert, Chart, Fresh, Meter, Status, Tone } from "./types";
 
 type Live = { v?: object; error: () => string; busy: () => boolean };
 
-/** The frame of a page: a bar with its title and controls that stays put, then the content once there is some. */
-export function Page(props: ParentProps<{ title: string; doc?: string; sub?: JSX.Element; controls?: JSX.Element; wide?: boolean; data: Live; missing?: string }>) {
-  createEffect(() => (document.title = `${props.doc ?? props.title} · Silo`));
+/** The frame of a page: its title and controls, then the content once there is some. */
+export function Page(props: ParentProps<{ title: string; sub?: JSX.Element; controls?: JSX.Element; wide?: boolean; data: Live; missing?: string }>) {
+  createEffect(() => (document.title = `${props.title} · Silo`));
   return (
     <>
-      <header class="bar-top">
+      <header class="page-top">
         <h1>{props.title}</h1>
+        <div class="page-end">{props.controls}</div>
         <Show when={props.sub}><p>{props.sub}</p></Show>
-        <div class="bar-end">{props.controls}</div>
       </header>
       <div class={props.wide ? "wide" : "inner"} aria-busy={props.data.busy()}>
         <Show when={props.data.error()}>
@@ -139,12 +139,20 @@ export const Icon = (props: { name?: keyof typeof ICONS; children?: JSX.Element 
 
 export const Day = (props: { name: string }) => <>{dayParts(props.name)[0]}<small>{dayParts(props.name)[1]}</small></>;
 
-/** Passed is the normal case and stays quiet; failed is filled and red; running turns. */
-export const State = (props: { failed: boolean; running?: boolean }) => (
-  <Show when={!props.running} fallback={<svg class="state" data-running="" viewBox="0 0 16 16" role="img" aria-label="running"><circle cx="8" cy="8" r="6.250" /><path d="M8 1.750a6.250 6.250 0 016.250 6.250" /></svg>}>
-    <svg class="state" data-failed={props.failed || undefined} viewBox="0 0 16 16" role="img" aria-label={props.failed ? "failed" : "passed"}>
-      <circle cx="8" cy="8" r={props.failed ? 7 : 6.250} />
-      <path d={props.failed ? "M5.700 5.700l4.600 4.600M10.300 5.700l-4.600 4.600" : "M5.300 8.200l1.900 1.900 3.600-4"} />
-    </svg>
-  </Show>
+const MARKS = {
+  passed: "M7 12.500l3.500 3.500 7-8",
+  warned: "M7 12.500l3.500 3.500 7-8",
+  failed: "M7.500 7.500l9 9M16.500 7.500l-9 9",
+  canceled: "M7 12h10",
+  manual: "M9.500 7.500v9M14.500 7.500v9",
+};
+const SAY = { passed: "passed", warned: "passed, a job that may fail did", failed: "failed", canceled: "canceled", manual: "waits for a manual step", running: "running" };
+
+/** How it stands. Passed is the normal case and stays quiet. */
+export const State = (props: { of: Status }) => (
+  <span class="state" data-is={props.of} role="img" aria-label={SAY[props.of]} title={SAY[props.of]}>
+    <Show when={props.of !== "running"} fallback={<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500" /><path d="M12 3.500a8.500 8.500 0 018.500 8.500" /></svg>}>
+      <svg viewBox="0 0 24 24"><path d={MARKS[props.of as keyof typeof MARKS]} /></svg>
+    </Show>
+  </span>
 );

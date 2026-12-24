@@ -207,13 +207,15 @@ time by more than 5 minutes, the pages flag the clock.
 
 The pool server serves a small web app. It is read only: nothing on it can delete.
 
-- **Pipelines** (`/`): what every server runs at this moment and how busy it is; then the time all jobs waited and ran in every hour of the last 7 days, then one line per pipeline
-  that ended in them, all on one scale. Pick an hour to list the pipelines that waited or ran in it. Open a pipeline
-  for the reason it took as long as it did, [which jobs held the slots](#why-a-job-waited) while it waited, its jobs
-  on a time axis, and what the CPU and memory of its servers did on the same axis (`J` and `K` go to the next and the
-  previous one, `Esc` closes). A pipeline with a job still running is listed first. Search by project path, pipeline id or job id (`/`); order by newest, slowest or longest wait.
-  The address keeps all of it, so a link to one pipeline can be shared.
-- **Queue** (`/queue`): one square per hour of the last 7 days for each runner, stronger the longer jobs waited (the
+- **Pipelines** (`/`): the last hour of every runner slot, with what runs now, how many jobs are in line and the CPU
+  underneath; the time all jobs waited and ran in every hour of the last 7 days; and one line per change, all on one
+  scale. With `--gitlab-token-file` a change is [a merge request with all its pipelines](#what-gitlab-adds); without it
+  every pipeline is a line of its own. Pick an hour to list what waited or ran in it. Open a line for the reason it took
+  as long as it did, [which jobs held the slots](#why-a-job-waited) while it waited, its jobs on a time axis, and what
+  the CPU and memory of its servers did on the same axis (`J` and `K` go to the next and the previous one, `Esc`
+  closes). Search by project path, pipeline or job id, and with GitLab by title, branch, job name or `!12` (`/`); order
+  by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be shared.
+- **Queue** (`/queue`): one dot per hour of the last 7 days for each runner, bigger the longer jobs waited (the
   p90 wait: one job in ten waited longer), and the projects whose jobs waited most.
 - **Job times** (`/jobs`): run times per project and runner pool, skipped steps, the build cache.
 - **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
@@ -243,7 +245,23 @@ The wait of a job is what the runner logs when it takes the job (`time_in_queue_
 - Jobs recorded by a Silo version that did not read the wait yet have none, and the pages say "not recorded" for them.
   To fill in the last 7 days after an upgrade, move `/var/lib/silo/local/journal.cursor` away on the runner host: the
   next scan reads the journal again and counts no job twice.
-- The runner logs no job name or stage, so jobs are shown by id, linked to GitLab when `gitlab_url` is set.
+- The runner logs no job name or stage, so without a GitLab token jobs are shown by id, linked to GitLab when
+  `gitlab_url` is set.
+
+### What GitLab adds
+
+A runner's log knows a job by its number. With `silo serve --gitlab-token-file` the server also asks GitLab, about each
+pipeline until it has ended, for its branch, commit, merge request, result and job names. Then:
+
+- The pipelines of a merge request are one change, and so is the pipeline that runs after its merge, found by its
+  commit. Pipelines of one commit without a merge request are one change too. Scheduled pipelines stay apart.
+- A change *waited* while at least one of its pipelines only waited, and every such second counts once.
+- The result is GitLab's: a pipeline in which only jobs with `allow_failure` failed has passed, a canceled one is not
+  failed.
+- "The same commit ran twice at once" names pipelines of one commit that overlapped and ran a job of the same name. The
+  slot time given is that of the shorter copies. A pipeline started again after the first had ended is not counted.
+
+If GitLab does not answer, the page says so and shows what the runners know.
 
 ### Why a job waited
 

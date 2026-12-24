@@ -9,7 +9,8 @@ const LISTED = 5;
 const CHOICES = 5;
 
 /** Who held the slots while a job stood in line: a row per slot, a block per job. */
-export function WhyWaited(props: { of: Wait[] }) {
+export function WhyWaited(props: { of: Wait[]; name?: (id: number) => string }) {
+  const nameOf = (id: number) => props.name?.(id) || `#${id}`;
   const longest = createMemo(() => [...props.of].sort((a, b) => b.S - a.S));
   const [picked, pick] = createSignal("");
   const w = createMemo(() => longest().find((x) => String(x.JobID) === picked()) ?? longest()[0]!);
@@ -21,7 +22,7 @@ export function WhyWaited(props: { of: Wait[] }) {
     <section class="why" aria-label="Why it waited">
       <h3>Why it waited<span>{dur(w().S)}</span></h3>
       <Show when={longest().length > 1}>
-        <Choice label="Job" value={String(w().JobID)} of={longest().slice(0, CHOICES).map((x) => [String(x.JobID), `#${x.JobID} ${dur(x.S)}`] as const)} set={pick} />
+        <Choice label="Job" value={String(w().JobID)} of={longest().slice(0, CHOICES).map((x) => [String(x.JobID), `${nameOf(x.JobID)} ${dur(x.S)}`] as const)} set={pick} />
       </Show>
       <p>
         {w().Why}
@@ -39,7 +40,7 @@ export function WhyWaited(props: { of: Wait[] }) {
                       const width = () => (100 * (h.To - h.From)) / w().S;
                       return (
                         <a href={h.PipelineID ? `/?open=${h.PipelineID}` : undefined} data-same={h.Same || undefined} data-over={over()?.ID === h.ID || undefined} style={{ left: `${(100 * h.From) / w().S}%`, width: `${width()}%` }}
-                          title={`${h.Project} #${h.ID}, ${dur(h.HeldS)}`} onPointerEnter={() => setOver(h)} onFocus={() => setOver(h)}>
+                          title={`${h.Project} ${h.Name || `#${h.ID}`}, ${dur(h.HeldS)}`} onPointerEnter={() => setOver(h)} onFocus={() => setOver(h)}>
                           <Show when={width() > 14}><span>{split(h.Project)[0]}</span></Show>
                         </a>
                       );
@@ -55,7 +56,7 @@ export function WhyWaited(props: { of: Wait[] }) {
           <For each={held().slice(0, LISTED)}>
             {(h) => (
               <li data-over={over()?.ID === h.ID || undefined}>
-                <a href={h.PipelineID ? `/?open=${h.PipelineID}` : h.Link || undefined}><b>{split(h.Project)[0]}</b> <span>#{h.ID}</span></a>
+                <a href={h.PipelineID ? `/?open=${h.PipelineID}` : h.Link || undefined}><b>{split(h.Project)[0]}</b> <span>{h.Name || `#${h.ID}`}</span></a>
                 <span>{h.Same ? "same pipeline" : h.Status === "success" ? "" : h.Status}</span>
                 <b>{dur(h.HeldS)}</b>
               </li>

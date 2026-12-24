@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"sort"
 	"time"
+
+	"github.com/your-moon/silo/internal/gitlab"
+	"github.com/your-moon/silo/internal/jobs"
 )
 
 // This file answers a developer's two questions from the runners' own journals: why did my pipeline take long, and
@@ -15,12 +18,34 @@ type PipelineJob struct {
 	Host, Runner  string
 	Status        string
 	FailureReason string
+	Name, Stage   string    // as GitLab calls it, empty until it was asked
+	Allowed       bool      // it may fail without failing the pipeline
 	Queued, Start time.Time // equal when the wait is not known
 	End           time.Time
 	WaitS, RunS   float64
 	WaitKnown     bool
 	QueueSize     int64 // jobs waiting for that runner when it took this one
 }
+
+// Canceled is true for a job somebody, or a newer pipeline, stopped.
+func (j PipelineJob) Canceled() bool {
+	return jobs.Job{Status: j.Status, FailureReason: j.FailureReason}.Canceled()
+}
+
+// Failed is true for a job that ended badly by itself.
+func (j PipelineJob) Failed() bool {
+	return j.Status != StatusRunning && jobs.Job{Status: j.Status, FailureReason: j.FailureReason}.Failed()
+}
+
+// How a pipeline stands.
+const (
+	Passed   = "passed"
+	Warned   = "warned" // passed, though a job that may fail did
+	Failed   = "failed"
+	Canceled = "canceled"
+	Blocked  = "manual" // the next step waits for somebody to start it
+	Going    = "running"
+)
 
 // What a pipeline was doing in a stretch of time.
 const (
@@ -40,8 +65,8 @@ type Pipeline struct {
 	ID         int64
 	Project    string
 	ProjectID  int64
-	Failed     bool // a job failed (the runner does not know allow_failure)
-	Running    bool // a job is running now, so End is now
+	Status     string // GitLab's word once it was asked, before that what the jobs' own results add up to
+	Running    bool   // a job is running now, so End is now
 	Start, End time.Time
 	RunS       float64 // time with a job running
 	WaitS      float64 // time with jobs only queued: what a free runner would have saved
@@ -52,6 +77,10 @@ type Pipeline struct {
 	WaitedFor  string        // the runner most of WaitS was spent on
 	WaitedHost string
 	Why        string // the largest reason for its length, in a sentence
+
+	// What only GitLab knows; empty until it was asked.
+	Source, Ref, SHA, Title string
+	MR                      *gitlab.MR
 }
 
 // ActiveS is the pipeline's length without the stretches in which nothing was asked of a runner.
@@ -79,7 +108,6 @@ func Pipelines(hs []HostData, now time.Time, window time.Duration) []Pipeline {
 				continue
 			}
 			p := of(j.ProjectID, j.PipelineID, j.Project)
-			p.Failed = p.Failed || !j.OK()
 			p.WaitKnown = p.WaitKnown && j.QueueKnown
 			p.Jobs = append(p.Jobs, PipelineJob{ID: j.ID, Host: h.Name, Runner: runnerLabel(j), Status: j.Status, FailureReason: j.FailureReason,
 				Queued: j.Queued(), Start: j.Start(), End: j.Time, WaitS: j.QueueS, RunS: j.DurationS, WaitKnown: j.QueueKnown, QueueSize: j.QueueSize})
@@ -97,6 +125,7 @@ func Pipelines(hs []HostData, now time.Time, window time.Duration) []Pipeline {
 	out := make([]Pipeline, 0, len(by))
 	for _, p := range by {
 		p.finish()
+		p.Status = p.result()
 		out = append(out, *p)
 	}
 	sort.Slice(out, func(i, j int) bool {

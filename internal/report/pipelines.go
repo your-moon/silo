@@ -16,10 +16,11 @@ const (
 	SortWaited  = "waited"  // by the time it only waited
 )
 
-// MaxPipelines is how many pipelines one answer holds.
-const MaxPipelines = 100
+// MaxChanges is how many changes one answer holds.
+const MaxChanges = 60
 
-// PipelineQuery is what a developer looks for: part of a project path, or a pipeline or job id.
+// PipelineQuery is what a developer looks for: part of a project path, title, branch or job name, a merge request as
+// "!12", or a pipeline or job id.
 type PipelineQuery struct {
 	Text string
 	Sort string
@@ -31,7 +32,10 @@ type pipelineJobView struct {
 	ID            int64
 	Link          string
 	Runner, Host  string
+	Name, Stage   string // as GitLab calls it, empty until it was asked
 	Failed        bool
+	Allowed       bool // its failure does not fail the pipeline
+	Canceled      bool
 	Running       bool
 	FailureReason string
 	Q, S, E       float64 // queued, started, ended: seconds from the pipeline's start
@@ -43,13 +47,41 @@ type pipelineJobView struct {
 type pipelineView struct {
 	ID                          int64
 	Link, Project               string
-	Failed, WaitKnown, Running  bool
+	Status                      string
+	WaitKnown, Running          bool
+	Source, Branch, SHA         string // from GitLab
 	Start, End                  time.Time
 	ActiveS, RunS, WaitS, IdleS float64
 	Segs                        []ci.Seg
 	Why                         string
 	WaitedFor                   string
 	Jobs                        []pipelineJobView
+}
+
+type mrView struct {
+	IID          int64
+	Link, Branch string
+}
+
+// changeView is one line of the page: a merge request with all its pipelines, or a commit without one.
+type changeView struct {
+	Key, Project, Title  string
+	MR                   *mrView
+	Status               string
+	WaitKnown, Running   bool
+	Start, End           time.Time
+	ActiveS, RunS, WaitS float64 // of all its pipelines on one clock
+	Segs                 []ci.Seg
+	Why, WaitedFor       string
+	Twice                []ci.Twice
+	Pipelines            []pipelineView // oldest first
+}
+
+// Asked is how the questions to GitLab go.
+type Asked struct {
+	On    bool   // a token is configured
+	Error string // the last question failed
+	Left  int    // pipelines not asked about yet
 }
 
 type projectCount struct {
@@ -59,9 +91,11 @@ type projectCount struct {
 
 // PipelinesPage answers why pipelines took as long as they did.
 type PipelinesPage struct {
-	Pipelines []pipelineView
-	Matching  int // how many the query matches; Pipelines holds the first MaxPipelines
+	Changes   []changeView
+	Matching  int // how many the query matches; Changes holds the first MaxChanges
 	Total     int
+	Pipelines int // in all of them
+	GitLab    Asked
 	Projects  []projectCount
 	From      time.Time         // the first of Hours
 	Hours     []ci.ActivityHour // all jobs of the week, whatever the query
@@ -113,22 +147,24 @@ func gitlabPath(base, project, kind string, id int64) string {
 	return strings.TrimRight(base, "/") + "/" + project + "/-/" + kind + "/" + strconv.FormatInt(id, 10)
 }
 
-// PipelinesView picks and orders the pipelines a query asks for. all is newest first.
-func PipelinesView(all []ci.Pipeline, hd []ci.HostData, now time.Time, gitlab string, q PipelineQuery) PipelinesPage {
-	pg := PipelinesPage{From: ci.Hour0(now), Total: len(all), Fresh: freshness(hd, now), Pipelines: []pipelineView{}}
+// PipelinesView picks and orders the changes a query asks for. all is newest first.
+func PipelinesView(all []ci.Change, hd []ci.HostData, now time.Time, gitlab string, q PipelineQuery) PipelinesPage {
+	pg := PipelinesPage{From: ci.Hour0(now), Total: len(all), Fresh: freshness(hd, now), Changes: []changeView{}}
 	counts := map[string]int{}
 	text := strings.ToLower(strings.TrimSpace(q.Text))
-	id, _ := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64)
-	var hit []ci.Pipeline
-	var open *ci.Pipeline
-	for i, p := range all {
-		counts[p.Project]++
-		pg.AnyWait = pg.AnyWait || p.WaitKnown
-		if q.Open > 0 && p.ID == q.Open {
-			open = &all[i]
+	var hit []ci.Change
+	var open *ci.Change
+	for i, c := range all {
+		counts[c.Project] += len(c.Pipelines)
+		pg.Pipelines += len(c.Pipelines)
+		for _, p := range c.Pipelines {
+			pg.AnyWait = pg.AnyWait || p.WaitKnown
+			if q.Open > 0 && p.ID == q.Open {
+				open = &all[i]
+			}
 		}
-		if matches(p, text, id) && inHour(p, q.Hour) {
-			hit = append(hit, p)
+		if matches(c, text) && (q.Hour <= 0 || c.All.Within(time.Unix(q.Hour, 0), time.Unix(q.Hour, 0).Add(time.Hour))) {
+			hit = append(hit, c)
 		}
 	}
 	for n, c := range counts {
@@ -142,65 +178,71 @@ func PipelinesView(all []ci.Pipeline, hd []ci.HostData, now time.Time, gitlab st
 	})
 	switch q.Sort {
 	case SortSlowest:
-		sort.SliceStable(hit, func(i, j int) bool { return hit[i].ActiveS() > hit[j].ActiveS() })
+		sort.SliceStable(hit, func(i, j int) bool { return hit[i].All.ActiveS() > hit[j].All.ActiveS() })
 	case SortWaited:
 		sort.SliceStable(hit, func(i, j int) bool { return hit[i].WaitS > hit[j].WaitS })
 	}
 	pg.Matching = len(hit)
-	if len(hit) > MaxPipelines {
-		hit = hit[:MaxPipelines]
+	if len(hit) > MaxChanges {
+		hit = hit[:MaxChanges]
 	}
 	seen := false
-	for _, p := range hit {
-		seen = seen || p.ID == q.Open
-		pg.Pipelines = append(pg.Pipelines, pipelineOf(p, gitlab))
+	for _, c := range hit {
+		seen = seen || open != nil && c.Key == open.Key
+		pg.Changes = append(pg.Changes, changeOf(c, gitlab))
 	}
 	if open != nil && !seen {
-		pg.Pipelines = append([]pipelineView{pipelineOf(*open, gitlab)}, pg.Pipelines...)
+		pg.Changes = append([]changeView{changeOf(*open, gitlab)}, pg.Changes...)
 	}
 	return pg
 }
 
-// inHour tells whether one of p's jobs was queued or running in the hour that starts at unix time h.
-func inHour(p ci.Pipeline, h int64) bool {
-	if h <= 0 {
+func matches(c ci.Change, text string) bool {
+	has := func(s string) bool { return strings.Contains(strings.ToLower(s), text) }
+	if text == "" || has(c.Project) || has(c.Title) {
 		return true
 	}
-	from := time.Unix(h, 0)
-	to := from.Add(time.Hour)
-	for _, j := range p.Jobs {
-		if j.Queued.Before(to) && j.End.After(from) {
+	if n, ok := strings.CutPrefix(text, "!"); ok {
+		return c.MR != nil && strconv.FormatInt(c.MR.IID, 10) == n
+	}
+	if c.MR != nil && has(c.MR.Branch) {
+		return true
+	}
+	id, _ := strconv.ParseInt(strings.TrimPrefix(text, "#"), 10, 64)
+	for _, p := range c.Pipelines {
+		if id > 0 && p.ID == id || has(p.Branch()) || len(text) >= 7 && strings.HasPrefix(p.SHA, text) {
 			return true
+		}
+		for _, j := range p.Jobs {
+			if id > 0 && j.ID == id || strings.ToLower(j.Name) == text {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func matches(p ci.Pipeline, text string, id int64) bool {
-	if text == "" || strings.Contains(strings.ToLower(p.Project), text) {
-		return true
+func changeOf(c ci.Change, gitlab string) changeView {
+	a := c.All
+	v := changeView{Key: c.Key, Project: c.Project, Title: c.Title, Status: c.Status, WaitKnown: a.WaitKnown, Running: a.Running, Start: a.Start, End: a.End,
+		ActiveS: a.ActiveS(), RunS: a.RunS, WaitS: c.WaitS, Segs: a.Segs, Why: a.Why, WaitedFor: a.WaitedFor, Twice: c.Twice}
+	if c.MR != nil {
+		v.MR = &mrView{c.MR.IID, gitlabPath(gitlab, c.Project, "merge_requests", c.MR.IID), c.MR.Branch}
 	}
-	if id <= 0 {
-		return false
+	for _, p := range c.Pipelines {
+		v.Pipelines = append(v.Pipelines, pipelineOf(p, gitlab))
 	}
-	if p.ID == id {
-		return true
-	}
-	for _, j := range p.Jobs {
-		if j.ID == id {
-			return true
-		}
-	}
-	return false
+	return v
 }
 
 func pipelineOf(p ci.Pipeline, gitlab string) pipelineView {
-	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Failed: p.Failed, Running: p.Running, WaitKnown: p.WaitKnown,
+	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Status: p.Status, Running: p.Running, WaitKnown: p.WaitKnown,
+		Source: p.Source, Branch: p.Branch(), SHA: p.SHA,
 		Start: p.Start, End: p.End, ActiveS: p.ActiveS(), RunS: p.RunS, WaitS: p.WaitS, IdleS: p.IdleS, Segs: p.Segs, Why: p.Why, WaitedFor: p.WaitedFor}
 	for _, j := range p.Jobs {
 		at := func(t time.Time) float64 { return t.Sub(p.Start).Seconds() }
-		v.Jobs = append(v.Jobs, pipelineJobView{ID: j.ID, Link: gitlabPath(gitlab, p.Project, "jobs", j.ID), Runner: j.Runner, Host: j.Host,
-			Failed: j.Status != "success" && j.Status != ci.StatusRunning, Running: j.Status == ci.StatusRunning, FailureReason: strings.ReplaceAll(j.FailureReason, "_", " "), Q: at(j.Queued), S: at(j.Start), E: at(j.End),
+		v.Jobs = append(v.Jobs, pipelineJobView{ID: j.ID, Link: gitlabPath(gitlab, p.Project, "jobs", j.ID), Runner: j.Runner, Host: j.Host, Name: j.Name, Stage: j.Stage,
+			Failed: j.Failed(), Allowed: j.Allowed, Canceled: j.Canceled(), Running: j.Status == ci.StatusRunning, FailureReason: strings.ReplaceAll(j.FailureReason, "_", " "), Q: at(j.Queued), S: at(j.Start), E: at(j.End),
 			WaitS: j.WaitS, RunS: j.RunS, WaitKnown: j.WaitKnown, QueueSize: j.QueueSize})
 	}
 	return v

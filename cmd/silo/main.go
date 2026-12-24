@@ -40,7 +40,7 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo report [--out FILE.html] [--target-used PCT] [--config FILE] [--state-dir DIR]
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
   silo push   --to URL --token-file FILE [--state-dir DIR]
-  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--binary FILE] [--config FILE] [--keep-days 14]
+  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--gitlab-token-file FILE] [--binary FILE] [--config FILE] [--keep-days 14]
   silo apply  [--plan-from latest] [--target-used PCT] [--budgets] [--max-delete 50GiB] [--yes] [--server URL --token-file FILE] [--config FILE] [--state-dir DIR]
                  dry run unless --yes; empties clean: true caches and removes only regenerable Docker data; runs from silo-apply.timer
                  mode (from the config) observe: only logs "would evict"; paused: exits at once
@@ -441,6 +441,7 @@ func cmdServe(args []string) error {
 	enrollFile := fs.String("enroll-token-file", "", "file holding the enroll token that lets a host join (GET /install.sh, POST /api/v1/join)")
 	fleetFile := fs.String("fleet", "", "fleet.yaml: central config per host, reloaded when the file changes")
 	binary := fs.String("binary", "", "file served at /download/silo (default this executable, linux/amd64 servers only)")
+	gitlabToken := fs.String("gitlab-token-file", "", "file holding a GitLab token with the read_api scope: pipelines then show their merge request, branch, job names and real result (optional)")
 	keepDays := fs.Int("keep-days", 14, "snapshots kept per host (at least one always)")
 	fs.Parse(args)
 	if len(listens) == 0 || *data == "" {
@@ -469,6 +470,12 @@ func cmdServe(args []string) error {
 		if _, msg := srv.Fleet(); msg != "" {
 			return fmt.Errorf("%s", msg)
 		}
+	}
+	if *gitlabToken != "" {
+		if _, err := push.ReadToken(*gitlabToken); err != nil {
+			return err
+		}
+		srv.AskGitLab(func() (string, error) { return push.ReadToken(*gitlabToken) })
 	}
 	srv.Keep = time.Duration(*keepDays) * 24 * time.Hour
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

@@ -17,7 +17,7 @@ export default function JobTimes() {
         </Show>
         <Show when={v().Projects?.length}>
           <Section id="times" title="How long jobs run"
-            lede="Jobs that passed, over the last 7 days. The dot is the typical time, the line runs to what the slowest tenth took.">
+            lede="Jobs that passed, over the last 7 days. The mark is the typical time, the bar runs to what the slowest tenth took.">
             <Table heads={["Project", "Runner", "Jobs>", "Failed>", "Typical>", "Slowest tenth>", ""]}>
               <For each={v().Projects}>
                 {(p) => (
