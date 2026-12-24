@@ -207,21 +207,21 @@ time by more than 5 minutes, the pages flag the clock.
 
 The pool server serves a small web app. It is read only: nothing on it can delete.
 
-- **Pipelines** (`/`): the last hour of every runner slot, with what runs now, how many jobs are in line and the CPU
-  underneath; the time all jobs waited and ran in every hour of the last 7 days; and one line per change, all on one
-  scale. With `--gitlab-token-file` a change is [a merge request with all its pipelines](#what-gitlab-adds); without it
-  every pipeline is a line of its own. Pick an hour to list what waited or ran in it. Open a line for the reason it took
-  as long as it did, [which jobs held the slots](#why-a-job-waited) while it waited, its jobs on a time axis, and what
-  the CPU and memory of its servers did on the same axis (`J` and `K` go to the next and the previous one, `Esc`
-  closes). Search by project path, pipeline or job id, and with GitLab by title, branch, job name or `!12` (`/`); order
-  by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be shared.
-- **Queue** (`/queue`): one dot per hour of the last 7 days for each runner, bigger the longer jobs waited (the
-  p90 wait: one job in ten waited longer), and the projects whose jobs waited most.
+- **Pipelines** (`/`): whether a job would start now, what runs, and one line per change of the last 7 days: how long it
+  waited and how long it took. With `--gitlab-token-file` a change is
+  [a merge request with all its pipelines](#what-gitlab-adds); without it every pipeline is a line of its own. Open a
+  line for the reason it took as long as it did and its jobs on a time axis; [who was ahead](#why-a-job-waited) and what
+  the CPU and memory of its servers did meanwhile are one press further (`J` and `K` go to the next and the previous
+  one, `Esc` closes). Search by project path, pipeline or job id, and with GitLab by title, branch, job name or `!12`
+  (`/`); order by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be shared.
+- **Queue** (`/queue`): the time all jobs waited and ran in every hour of the last 7 days (press an hour to list what
+  waited or ran in it), then one dot per hour for each runner, bigger the longer jobs waited (the p90 wait: one job in
+  ten waited longer), and the projects whose jobs waited most.
 - **Job times** (`/jobs`): run times per project and runner pool, skipped steps, the build cache.
 - **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
   pre-warmed base images, warm databases. "Cold" is flagged only when a host ran the project in the window through a
   runner that would keep that kind of cache, kept none, and another host in the same pool kept some.
-- **Servers** (`/hosts`): each server now: the jobs in its slots, CPU, memory, [pressure](#the-load-of-a-server) over
+- **Servers** (`/hosts`): each server now: the last hour of its slots, CPU, memory, [pressure](#the-load-of-a-server) over
   the last hour, day or week, and the programs that use it. Below that the disks, one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
   lowest days until full, then the lowest free space against the headroom, then the name. `/hosts?group=NAME&q=text`
   filters by group and host name. `/hosts/<host>` is one host with disks, alerts, owners against budget, top items,
@@ -257,8 +257,8 @@ pipeline until it has ended, for its branch, commit, merge request, result and j
   commit. Pipelines of one commit without a merge request are one change too. Scheduled pipelines stay apart.
 - A change *waited* while at least one of its pipelines only waited, and every such second counts once.
 - The result is GitLab's: a pipeline in which only jobs with `allow_failure` failed has passed, a canceled one is not
-  failed.
-- "The same commit ran twice at once" names pipelines of one commit that overlapped and ran a job of the same name. The
+  failed. One whose next job no runner took yet is *in line*.
+- "Ran the same commit at the same time" names pipelines of one commit that overlapped and ran a job of the same name. The
   slot time given is that of the shorter copies. A pipeline started again after the first had ended is not counted.
 
 If GitLab does not answer, the page says so and shows what the runners know.

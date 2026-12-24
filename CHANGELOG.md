@@ -11,9 +11,9 @@ All notable changes to this project are documented in this file. The format is b
 - `silo serve --gitlab-token-file`: with a read-only GitLab token (`read_api`) the pipelines of one merge request, and
   the one after its merge, are one line under its title, with branch, job names and the result GitLab gives. A commit
   that ran in two pipelines at the same time is named, with the slot time the copies took.
-- Pipelines opens with the last hour of every runner slot: what ran, what runs, how many jobs are in line, and the CPU
-  underneath.
-- The app has a design of its own.
+- The app has a design of its own. Pipelines says in one line whether a job would start now and lists one plain line per
+  change; the reason, who was ahead and the server's load open from there. The week of waiting is on Queue, and the last
+  hour of every runner slot on Servers.
 - Why a job waited: opening a pipeline shows the jobs that held the host's slots meanwhile, a row per slot, how many
   got one first, and whether the host's `concurrent` or the runner's `limit` was the reason. Running pipelines are listed
   with their time so far.
@@ -21,8 +21,8 @@ All notable changes to this project are documented in this file. The format is b
   last hour, day or week, on the Servers page, on top of Pipelines, and on the time axis of every pipeline. It comes
   from the new `silo pulse`, run every minute by `silo-pulse.timer`. **On hosts that already run Silo, run the install
   command again** (`rollout.sh` replaces the binary only).
-- A web app on the pool server that says why CI is slow. **Pipelines** draws the hours of the week as waiting and
-  running time, splits each pipeline the same way, names the largest reason and draws its jobs on a time axis;
+- A web app on the pool server that says why CI is slow. **Pipelines** splits each pipeline into
+  waiting and running time, names the largest reason and draws its jobs on a time axis;
   **Queue** shows at what hours jobs wait for each runner, and whose. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
   an older agent have none. Light and dark, and usable on a phone.
 - `GET /metrics` on `silo serve`: zero-dependency Prometheus text-format (0.0.4) metrics covering hosts, scan age,

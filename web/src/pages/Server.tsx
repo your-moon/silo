@@ -38,7 +38,7 @@ export function Load(props: { s: Server; from: number; to: number; hours: number
     key === "PCPU" ? `load ${p.Load1.toFixed(1)}` : p.IOWait >= 1 ? `${pct(p.IOWait)} CPU idle for it` : "of the time";
   return (
     <div class="loads" onPointerLeave={() => setAt(undefined)}>
-      <For each={CHARTS}>
+      <For each={CHARTS.filter((c) => !("wait" in c) || points().some((p) => c.of(p) >= 10))}>
         {(c) => {
           const t = createMemo(() => trace(points(), c.of, x, gap()));
           const hot = () => { const p = shown(); return !!p && (c.key === "Mem" ? p.Mem >= FULL : "wait" in c && c.of(p) >= SHORT); };

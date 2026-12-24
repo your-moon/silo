@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { named, started, track } from "./changes";
-import { axis } from "./timeline";
+import { named, started } from "./changes";
 import type { Change, Pipeline } from "./types";
 
 const p = (v: Partial<Pipeline>) => ({ ID: 50, Project: "acme/shop/api", Source: "", Branch: "", Start: "2026-12-05T12:00:00Z", Segs: [], ...v }) as Pipeline;
@@ -17,10 +16,4 @@ test("a push to another branch than the merge request's is its merge", () => {
 test("without GitLab a change is named by its project and number", () => {
   expect(named(c({}))).toEqual({ title: "api", where: ["acme/shop", "#50"] });
   expect(named(c({ Title: "Login error on top", MR }))).toEqual({ title: "Login error on top", where: ["api", "!12", "login-error"] });
-});
-
-test("a pipeline that began later sits later on the clock of its change", () => {
-  const { x } = axis([{ Kind: "run", S: 100 }]);
-  const late = p({ Start: "2026-12-05T12:00:50Z", Segs: [{ Kind: "wait", S: 10 }, { Kind: "idle", S: 20 }, { Kind: "run", S: 20 }] });
-  expect(track(late, c({}), x)).toEqual([{ kind: "wait", x: 50, w: 10 }, { kind: "run", x: 80, w: 20 }]);
 });

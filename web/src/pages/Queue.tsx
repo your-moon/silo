@@ -1,22 +1,26 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { live } from "../api";
-import { dayName, dur, hourName, num, plural, split, time } from "../format";
+import { dayName, dur, hourName, plural, split, time } from "../format";
 import { heat } from "../timeline";
 import type { QueuePage, RunnerQueue } from "../types";
-import { Day, Lag, Page } from "../ui";
+import type { PipelinesPage } from "../types";
+import { Day, Page } from "../ui";
+import { Week } from "./Week";
 
 const DAY = 24;
 
 export default function Queue() {
   const data = live<QueuePage>(() => "/api/v1/ui/queue");
+  const week = live<PipelinesPage>(() => "/api/v1/ui/pipelines", "Key");
   const runners = createMemo(() => (data.v?.Runners ?? []).filter((r) => r.Known));
   const projects = createMemo(() => (data.v?.Projects ?? []).filter((p) => p.Known && p.TotalS >= 1));
   const most = () => projects()[0]?.TotalS || 1;
   return (
-    <Page title="Queue" wide data={data} controls={<Show when={data.v}>{(v) => <Lag of={v().Fresh} />}</Show>}>
+    <Page title="Queue" data={data}>
       <Show when={data.v!.AnyWait} fallback={<p class="empty">Queue times are not recorded yet. They start once silo is updated on the runner hosts.</p>}>
+        <Show when={week.v}>{(w) => <Week page={w()} />}</Show>
         <div class="queue-top">
-          <p>Each dot is an hour. The bigger it is, the longer jobs waited in it.</p>
+          <p>Each dot is an hour. Bigger means longer waits.</p>
           <div class="heat-key" aria-hidden="true"><span>no wait</span><For each={[0, 10, 60, 300, 900, 1800]}>{(s) => <i style={{ "--a": heat(s) }} title={dur(s)} />}</For><span>30m</span></div>
         </div>
         <For each={runners()}>{(r) => <Runner r={r} from={Date.parse(data.v!.From)} />}</For>
@@ -30,7 +34,6 @@ export default function Queue() {
                     <span class="pipe-name"><b>{split(p.Project)[0]}</b><span>{split(p.Project)[1]}</span></span>
                     <span class="who-bar" aria-hidden="true"><i class="w" style={{ width: `${(100 * p.TotalS) / most()}%` }} /></span>
                     <b class="who-n">{dur(p.TotalS)}</b>
-                    <span class="who-note">{plural(p.Jobs, "job")}, 1 in 10 waited over {dur(p.P90S)}</span>
                   </a>
                 </li>
               )}
@@ -64,12 +67,8 @@ function Runner(props: { r: RunnerQueue; from: number }) {
         <p>{props.r.Host}</p>
         <dl>
           <div><dt>Total wait</dt><dd>{dur(props.r.TotalS)}</dd></div>
-          <div><dt>Half waited under</dt><dd>{dur(props.r.P50S)}</dd></div>
           <div><dt>1 in 10 waited over</dt><dd>{dur(props.r.P90S)}</dd></div>
-          <div><dt>Jobs</dt><dd>{num(props.r.Jobs)}</dd></div>
           <Show when={props.r.Slots}><div title="Jobs this server runs at once, all its runners together"><dt>Slots on the server</dt><dd>{props.r.Slots}</dd></div></Show>
-          <Show when={props.r.Limit}><div title="Jobs this runner takes at once"><dt>Runner limit</dt><dd>{props.r.Limit}</dd></div></Show>
-          <div title="The most jobs of this runner seen running together"><dt>Most at once</dt><dd>{props.r.Peak}</dd></div>
         </dl>
       </div>
       <div class="heat" onPointerLeave={() => setOver(-1)}>

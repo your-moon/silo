@@ -10,7 +10,7 @@ export type Job = {
   ID: number; Link: string; Runner: string; Host: string; Name: string; Stage: string; Failed: boolean; Allowed: boolean; Canceled: boolean; Running: boolean;
   FailureReason: string; Q: number; S: number; E: number; WaitS: number; RunS: number; WaitKnown: boolean; QueueSize: number;
 };
-export type Status = "passed" | "warned" | "failed" | "canceled" | "manual" | "running";
+export type Status = "passed" | "warned" | "failed" | "canceled" | "manual" | "queued" | "running";
 export type Pipeline = {
   ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; Start: string; End: string;
   ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;

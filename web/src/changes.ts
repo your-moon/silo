@@ -19,15 +19,3 @@ export function named(c: Change): { title: string; where: string[] } {
   const branch = c.MR?.Branch || last.Branch;
   return { title: c.Title, where: [name, c.MR ? `!${c.MR.IID}` : last.Source === "schedule" ? "scheduled" : "", branch].filter(Boolean) };
 }
-
-/** A pipeline's stretches placed on the clock of its change, in percent. */
-export function track(p: Pipeline, c: Pick<Change, "Start">, x: (s: number) => number) {
-  let at = (Date.parse(p.Start) - Date.parse(c.Start)) / 1000;
-  const out: { kind: string; x: number; w: number }[] = [];
-  for (const g of p.Segs ?? []) {
-    const a = x(at);
-    at += g.S;
-    if (g.Kind !== "idle") out.push({ kind: g.Kind, x: a, w: x(at) - a });
-  }
-  return out;
-}

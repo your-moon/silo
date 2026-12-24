@@ -1,19 +1,17 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { live } from "../api";
-import { named, started, track } from "../changes";
+import { named, started } from "../changes";
 import { ago, dayName, dur, hourName, num, plural, split, time, when } from "../format";
 import { pct, SHORT } from "../load";
 import { param, setParams } from "../router";
 import { axis } from "../timeline";
 import type { Change, Job, Pipeline, PipelineDetail, PipelinesPage, Ran, ServersPage } from "../types";
-import { Choice, Icon, Lag, Page, State } from "../ui";
-import { LiveDeck } from "./Live";
-import { Week } from "./Week";
+import { Icon, Lag, Page, State } from "../ui";
+import { Status } from "./Status";
 import { Meanwhile, WhyWaited } from "./Why";
 
-const SORTS = [["", "Newest"], ["slowest", "Slowest"], ["waited", "Longest wait"]] as const;
+const SORTS = [["", "Newest first"], ["waited", "Longest wait first"], ["slowest", "Slowest first"]] as const;
 const WORTH = 10; // seconds: a shorter wait is no reason for anything
-const LINES = 4; // pipelines of one change drawn in the list, the newest ones
 
 const holds = (c: Change, id: string) => !!id && c.Pipelines.some((p) => String(p.ID) === id);
 
@@ -66,7 +64,7 @@ export default function Pipelines() {
   const keys = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "Escape" && param("open")) return close();
-    if ((e.target as Element).closest("input,select,textarea,.week-plot")) return;
+    if ((e.target as Element).closest("input,select,textarea")) return;
     const act = { "/": () => (input.focus(), input.select()), j: () => step(1), k: () => step(-1), ArrowDown: () => step(1), ArrowUp: () => step(-1) }[e.key];
     if (!act || (e.key.startsWith("Arrow") && !param("open"))) return;
     e.preventDefault();
@@ -84,8 +82,6 @@ export default function Pipelines() {
     if (c) queueMicrotask(() => document.getElementById(c.Key)?.scrollIntoView({ block: "center" }));
   });
 
-  // One scale for the whole list, so a long bar is a long pipeline.
-  const top = createMemo(() => Math.max(60, ...list().map((c) => c.ActiveS)));
   const days = createMemo(() => {
     if (param("sort")) return [{ day: "", of: list() }];
     const out: { day: string; of: Change[] }[] = [];
@@ -98,22 +94,23 @@ export default function Pipelines() {
   });
 
   return (
-    <Page title="Pipelines" wide data={data} controls={<Show when={data.v}>{(v) => <Lag of={v().Fresh} />}</Show>}>
+    <Page title="Pipelines" wide plain data={data} controls={<Show when={data.v?.Fresh.Late?.length}><Lag of={data.v!.Fresh} /></Show>}>
       <Show when={data.v!.Total} fallback={<p class="empty">No pipeline yet. They appear once a host with a gitlab-runner journal has been scanned.</p>}>
-        <LiveDeck of={servers.v?.Servers ?? []} to={servers.v?.To ?? ""} tick={servers.since()} />
+        <Status of={servers.v?.Servers ?? []} tick={servers.since()} />
         <Show when={data.v!.GitLab.Error}><p class="note">Titles, branches and results may be out of date: {data.v!.GitLab.Error}.</p></Show>
-        <div class="split">
+        <div class="split" data-open={opened() ? "" : undefined}>
           <div class="list-side">
             <form class="tools" onSubmit={(e) => (e.preventDefault(), setParams({ q: text().trim(), open: "" }))}>
-              <Choice label="Order" value={param("sort") as ""} of={SORTS} set={(v) => setParams({ sort: v })} />
               <Show when={param("hour")}>
                 <button type="button" class="chip" onClick={() => setParams({ hour: "" })}>{hourName(Number(param("hour")) * 1000)}<Icon name="close" /><span class="vh">show every hour</span></button>
               </Show>
               <label class="find">
                 <Icon name="search" /><span class="vh">Project, title, branch, merge request, pipeline or job</span>
-                <input ref={input} type="search" value={text()} onInput={(e) => type(e.currentTarget.value)} placeholder={data.v!.GitLab.On ? "Title, branch, project or !12" : "Project, pipeline or job"} list="projects" spellcheck={false} autocomplete="off" />
+                <input ref={input} type="search" value={text()} onInput={(e) => type(e.currentTarget.value)} placeholder={data.v!.GitLab.On ? "Find your change" : "Find a project or pipeline"} list="projects" spellcheck={false} autocomplete="off" />
                 <Show when={!text()}><kbd aria-hidden="true">/</kbd></Show>
               </label>
+              <label class="vh" for="sort">Order</label>
+              <select id="sort" value={param("sort")} onChange={(e) => setParams({ sort: e.currentTarget.value })}><For each={SORTS}>{([v, t]) => <option value={v}>{t}</option>}</For></select>
               <datalist id="projects"><For each={data.v!.Projects}>{(p) => <option value={p.Name} />}</For></datalist>
             </form>
             <Show when={list().length} fallback={<p class="empty">No pipeline matches. <button type="button" class="text" onClick={() => setParams({ q: "", hour: "" })}>Show all</button></p>}>
@@ -121,55 +118,38 @@ export default function Pipelines() {
                 <For each={days()}>
                   {(d) => (
                     <section class="day">
-                      <Show when={d.day}><h2>{d.day}<span>{dur(d.of.reduce((a, c) => a + c.WaitS, 0))} waiting</span></h2></Show>
-                      <For each={d.of}>{(c) => <Row c={c} top={top()} open={param("open")} pick={() => (holds(c, param("open")) ? close() : open(c))} />}</For>
+                      <Show when={d.day}><h2>{d.day}</h2></Show>
+                      <div class="rows"><For each={d.of}>{(c) => <Row c={c} open={param("open")} pick={() => (holds(c, param("open")) ? close() : open(c))} />}</For></div>
                     </section>
                   )}
                 </For>
               </div>
               <Show when={data.v!.Matching > list().length}>
-                <p class="empty">The first {list().length} of {num(data.v!.Matching)}. Search, or pick an hour of the week, to see others.</p>
+                <p class="empty">The first {list().length} of {num(data.v!.Matching)}. Search to see others.</p>
               </Show>
             </Show>
           </div>
-          <div class="deck-side">
-            <Show when={opened()} fallback={<Week page={data.v!} />}>
-              {(c) => <Peek c={c()} p={c().Pipelines.find((p) => String(p.ID) === param("open"))!} show={show} step={step} close={close} />}
-            </Show>
-          </div>
+          <Show when={opened()}>
+            {(c) => (
+              <div class="deck-side"><Peek c={c()} p={c().Pipelines.find((p) => String(p.ID) === param("open"))!} show={show} step={step} close={close} />
+              </div>
+            )}
+          </Show>
         </div>
       </Show>
     </Page>
   );
 }
 
-function Row(props: { c: Change; top: number; open: string; pick: () => void }) {
+function Row(props: { c: Change; open: string; pick: () => void }) {
   const name = () => named(props.c);
-  const ax = createMemo(() => axis(props.c.Segs ?? []));
-  const lines = () => props.c.Pipelines.slice(-LINES);
-  const extra = () => (props.c.Twice ?? []).reduce((a, t) => a + t.S, 0);
   return (
-    <button type="button" class="change" id={props.c.Key} aria-expanded={holds(props.c, props.open)} onClick={props.pick} title={props.c.Why}>
+    <button type="button" class="change" id={props.c.Key} aria-expanded={holds(props.c, props.open)} onClick={props.pick}>
       <State of={props.c.Status} />
-      <span class="change-name"><b>{name().title}</b><small><For each={name().where}>{(w) => <span>{w}</span>}</For></small></span>
-      <span class="change-n" data-worth={props.c.WaitS >= WORTH || undefined}><Show when={props.c.WaitKnown} fallback={<b>-</b>}><b>{props.c.WaitS >= 1 ? dur(props.c.WaitS) : "0s"}</b></Show><small>waited</small></span>
-      <span class="change-n"><b>{dur(props.c.ActiveS)}</b><small>{props.c.Running ? "so far" : "in all"}</small></span>
+      <span class="change-name"><b>{name().title}</b><small>{name().where.slice(0, 2).join("  ")}</small></span>
+      <span class="change-wait">{props.c.Status === "queued" ? "in line now" : props.c.WaitS >= WORTH ? `waited ${dur(props.c.WaitS)}` : ""}</span>
+      <span class="change-n">{dur(props.c.ActiveS)}</span>
       <span class="change-age">{props.c.Running ? "now" : ago((Date.now() - Date.parse(props.c.End)) / 1000)}</span>
-      <span class="reels" data-one={lines().length === 1 || undefined}>
-        <For each={lines()}>
-          {(p) => (
-            <span class="reel-line" data-on={(lines().length > 1 && String(p.ID) === props.open) || undefined}>
-              <Show when={lines().length > 1}><span class="reel-id">#{p.ID}</span></Show>
-              <span class="reel-bar"><span style={{ width: `${Math.max(1, (100 * props.c.ActiveS) / props.top)}%` }}>
-                <For each={track(p, props.c, ax().x)}>{(g) => <i class={g.kind === "wait" ? "w" : "r"} data-is={g.kind === "run" ? p.Status : undefined} style={{ left: `${g.x}%`, width: `${g.w}%` }} />}</For>
-              </span></span>
-              <Show when={lines().length > 1}><span class="reel-say">{[started(p, props.c), p.Status === "passed" || p.Status === "warned" ? "" : p.Status].filter(Boolean).join(", ")}</span></Show>
-            </span>
-          )}
-        </For>
-      </span>
-      <Show when={props.c.Pipelines.length > LINES}><span class="change-note">and {props.c.Pipelines.length - LINES} earlier pipelines</span></Show>
-      <Show when={extra() >= WORTH}><span class="change-note hot">The same commit ran twice at once: {dur(extra())} of slot time went into copies.</span></Show>
     </button>
   );
 }
@@ -225,28 +205,25 @@ function Peek(props: { c: Change; p: Pipeline; show: (id: number) => void; step:
           <h2>{say()[0]}</h2>
           <p>{say()[1]}</p>
           <Show when={props.p.Status === "canceled"}><p>It was canceled.</p></Show>
-          <Show when={copy()}>{(t) => <p class="hot">{t().Pipelines.map((id) => `#${id}`).join(" and ")} ran the same commit at the same time. Both ran {t().Jobs.join(", ")}: {dur(t().S)} of slot time went into copies.</p>}</Show>
+          <Show when={props.p.Status === "queued"}><p class="hot">Its next job is waiting for a runner now.</p></Show>
+          <Show when={copy()}>{(t) => <p class="hot">{t().Pipelines.map((id) => `#${id}`).join(" and ")} ran the same commit at the same time, which cost {dur(t().S)} for nothing.</p>}</Show>
           <Show when={starved()}>{(r) => <p>{r().host} was short of CPU: while {r().name} ran, work stood in line for a core {pct(r().PCPU)} of the time.</p>}</Show>
         </div>
-        <dl class="sum">
-          <div data-hot={props.p.WaitS >= WORTH || undefined}><dd>{props.p.WaitKnown ? dur(props.p.WaitS) : "-"}</dd><dt><i class="w" />waiting</dt></div>
-          <div><dd>{dur(props.p.RunS)}</dd><dt><i class="r" />running</dt></div>
-          <Show when={props.p.IdleS >= 1}><div title="A manual step, a retry, or a job on a runner Silo does not see"><dd>{dur(props.p.IdleS)}</dd><dt><i class="z" />nothing to run</dt></div></Show>
-        </dl>
-        <h3>Jobs</h3>
         <div class="lanes">
           <div class="lane-axis" aria-hidden="true"><For each={ax().ticks}>{(t) => <i style={{ left: `${t.x}%` }}><span>{t.label ? dur(t.label) : "0"}</span></i>}</For></div>
           <ol><For each={props.p.Jobs}>{(j) => <Lane j={j} x={ax().x} gaps={ax().gaps} ran={ran(j.ID)} />}</For></ol>
         </div>
-        <Show when={detail()?.Waits.length}><WhyWaited of={detail()!.Waits} name={(id) => props.p.Jobs?.find((j) => j.ID === id)?.Name ?? ""} /></Show>
-        <Show when={detail()}>{(d) => <Meanwhile d={d()} p={props.p} x={ax().x} />}</Show>
-        <dl class="props">
-          <div><dt>Project</dt><dd><button type="button" class="text" onClick={() => setParams({ q: props.p.Project, open: "" })}>{props.p.Project}</button></dd></div>
-          <Show when={props.p.SHA}><div><dt>Commit</dt><dd>{props.p.SHA.slice(0, 9)}<Show when={props.p.Branch}> on {props.p.Branch}</Show></dd></div></Show>
-          <div><dt>Started</dt><dd>{when(props.p.Start)}</dd></div>
-          <div><dt>Ended</dt><dd>{props.p.Running ? "still running" : dayName(props.p.Start) === dayName(props.p.End) ? time(props.p.End) : when(props.p.End)}</dd></div>
-          <Show when={props.p.Link}><div><dt>GitLab</dt><dd><a href={props.p.Link} target="_blank" rel="noreferrer">Open pipeline<Icon name="out" /></a></dd></div></Show>
-        </dl>
+        <Show when={detail()?.Waits.length}>
+          <details><summary>Who was ahead</summary><WhyWaited of={detail()!.Waits} name={(id) => props.p.Jobs?.find((j) => j.ID === id)?.Name ?? ""} /></details>
+        </Show>
+        <Show when={detail()?.Servers.some((x) => x.Points?.length)}>
+          <details><summary>Server load</summary><Meanwhile d={detail()!} p={props.p} x={ax().x} /></details>
+        </Show>
+        <p class="props">
+          {when(props.p.Start)}<Show when={!props.p.Running}> to {time(props.p.End)}</Show>
+          <Show when={props.p.SHA}><span>{props.p.SHA.slice(0, 8)}</span></Show>
+          <Show when={props.p.Link}><a href={props.p.Link} target="_blank" rel="noreferrer">Open in GitLab<Icon name="out" /></a></Show>
+        </p>
       </div>
     </aside>
   );

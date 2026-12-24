@@ -91,6 +91,16 @@ func TestHowAPipelineStands(t *testing.T) {
 			t.Errorf("%s: %s, want %s", status, p.Status, want)
 		}
 	}
+	next := map[int64]gitlab.Job{2: {Name: "test"}, 3: {Name: "deploy", Status: "pending"}}
+	p = mk(good)
+	if p.Tell(told("push", "a", "running", nil, next)); p.Status != InLine {
+		t.Errorf("its next job has no runner yet: %s", p.Status)
+	}
+	next[4] = gitlab.Job{Name: "scan", Status: "running"}
+	p = mk(good)
+	if p.Tell(told("push", "a", "running", nil, next)); p.Status != Going {
+		t.Errorf("another job of it runs elsewhere: %s", p.Status)
+	}
 	old := told("push", "a", "success", nil, nil)
 	old.At = pnow.Add(-59 * time.Minute)
 	p = mk(bad)

@@ -45,6 +45,7 @@ const (
 	Canceled = "canceled"
 	Blocked  = "manual" // the next step waits for somebody to start it
 	Going    = "running"
+	InLine   = "queued" // nothing of it runs, and GitLab has a job of it that no runner took yet
 )
 
 // What a pipeline was doing in a stretch of time.

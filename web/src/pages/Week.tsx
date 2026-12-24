@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { dayName, dur, hourName, num, plural } from "../format";
-import { param, setParams } from "../router";
+import { dayName, dur, hourName, plural } from "../format";
+import { go, param } from "../router";
 import type { PipelinesPage } from "../types";
 import { Day } from "../ui";
 
@@ -22,7 +22,7 @@ export function Week(props: { page: PipelinesPage }) {
     });
     return out;
   });
-  const pick = (i: number) => setParams({ hour: i === picked() ? "" : String(at(i) / 1000), open: "" });
+  const pick = (i: number) => go(`/?hour=${at(i) / 1000}&sort=waited`);
 
   let plot!: HTMLDivElement;
   const point = (e: PointerEvent) => {
@@ -46,7 +46,7 @@ export function Week(props: { page: PipelinesPage }) {
         </h2>
         <p>
           <Show when={props.page.AnyWait} fallback="Queue times are not recorded yet. They start once silo is updated on the runner hosts.">
-            {num(sum().jobs)} jobs ran for {dur(sum().run)} in the last 7 days. The worst hour was{" "}
+            In the last 7 days. The worst hour was{" "}
             <button type="button" class="text" onClick={() => pick(worst())}>{hourName(at(worst()))}</button>.
           </Show>
         </p>

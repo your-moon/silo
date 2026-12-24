@@ -5,12 +5,12 @@ import type { Alert, Chart, Fresh, Meter, Status, Tone } from "./types";
 type Live = { v?: object; error: () => string; busy: () => boolean };
 
 /** The frame of a page: its title and controls, then the content once there is some. */
-export function Page(props: ParentProps<{ title: string; sub?: JSX.Element; controls?: JSX.Element; wide?: boolean; data: Live; missing?: string }>) {
+export function Page(props: ParentProps<{ title: string; sub?: JSX.Element; controls?: JSX.Element; wide?: boolean; plain?: boolean; data: Live; missing?: string }>) {
   createEffect(() => (document.title = `${props.title} · Silo`));
   return (
     <>
-      <header class="page-top">
-        <h1>{props.title}</h1>
+      <header class="page-top" data-plain={props.plain || undefined}>
+        <h1 classList={{ vh: props.plain }}>{props.title}</h1>
         <div class="page-end">{props.controls}</div>
         <Show when={props.sub}><p>{props.sub}</p></Show>
       </header>
@@ -145,8 +145,9 @@ const MARKS = {
   failed: "M7.500 7.500l9 9M16.500 7.500l-9 9",
   canceled: "M7 12h10",
   manual: "M9.500 7.500v9M14.500 7.500v9",
+  queued: "M12 7.500V12l3 2",
 };
-const SAY = { passed: "passed", warned: "passed, a job that may fail did", failed: "failed", canceled: "canceled", manual: "waits for a manual step", running: "running" };
+const SAY = { passed: "passed", warned: "passed, a job that may fail did", failed: "failed", canceled: "canceled", manual: "waits for a manual step", queued: "waiting for a runner", running: "running" };
 
 /** How it stands. Passed is the normal case and stays quiet. */
 export const State = (props: { of: Status }) => (
