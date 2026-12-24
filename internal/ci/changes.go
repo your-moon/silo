@@ -67,15 +67,18 @@ func (p *Pipeline) Tell(i gitlab.Info) {
 	case "":
 	default:
 		p.Status = Going // it runs where Silo does not look, unless its jobs say they wait
-		pending := false
-		for _, j := range i.Jobs {
+		var next *gitlab.Job
+		var first int64
+		for id, j := range i.Jobs {
 			if j.Status == "running" {
 				return
 			}
-			pending = pending || j.Status == "pending"
+			if j.Status == "pending" && (next == nil || id < first) {
+				next, first = &j, id
+			}
 		}
-		if pending {
-			p.Status = InLine
+		if next != nil {
+			p.Status, p.Next = InLine, next
 		}
 	}
 }

@@ -82,6 +82,7 @@ type Pipeline struct {
 	// What only GitLab knows; empty until it was asked.
 	Source, Ref, SHA, Title string
 	MR                      *gitlab.MR
+	Next                    *gitlab.Job // while InLine: the job no runner took yet
 }
 
 // ActiveS is the pipeline's length without the stretches in which nothing was asked of a runner.

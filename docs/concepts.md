@@ -257,7 +257,8 @@ pipeline until it has ended, for its branch, commit, merge request, result and j
   commit. Pipelines of one commit without a merge request are one change too. Scheduled pipelines stay apart.
 - A change *waited* while at least one of its pipelines only waited, and every such second counts once.
 - The result is GitLab's: a pipeline in which only jobs with `allow_failure` failed has passed, a canceled one is not
-  failed. One whose next job no runner took yet is *in line*.
+  failed. One whose next job no runner took yet is *in line*, and the page
+  names the tags a runner needs for it.
 - "Ran the same commit at the same time" names pipelines of one commit that overlapped and ran a job of the same name. The
   slot time given is that of the shorter copies. A pipeline started again after the first had ended is not counted.
 

@@ -54,7 +54,7 @@ func reader(t *testing.T, answers map[string]string, refs ...Ref) (*Reader, *fak
 
 var answers = map[string]string{
 	"7/pipelines/50":                          `{"source":"merge_request_event","ref":"refs/merge-requests/12/head","sha":"aaa","status":"canceled"}`,
-	"7/pipelines/50/jobs":                     `[{"id":1,"name":"test","stage":"check","status":"canceled","commit":{"title":"Fix login"}},{"id":2,"name":"lint","stage":"check","status":"failed","allow_failure":true,"commit":{"title":"Fix login"}}]`,
+	"7/pipelines/50/jobs":                     `[{"id":1,"name":"test","stage":"check","status":"canceled","commit":{"title":"Fix login"}},{"id":2,"name":"lint","stage":"check","tag_list":["light"],"status":"failed","allow_failure":true,"commit":{"title":"Fix login"}}]`,
 	"7/merge_requests/12":                     `{"iid":12,"title":"Login error on top","source_branch":"login-error","merge_commit_sha":"mmm"}`,
 	"7/pipelines/51":                          `{"source":"push","ref":"main","sha":"mmm","status":"success"}`,
 	"7/pipelines/51/jobs":                     `[{"id":3,"name":"deploy","commit":{"title":"Merge branch"}}]`,
@@ -70,7 +70,7 @@ func TestAPipelineIsToldWithItsMergeRequestAndJobs(t *testing.T) {
 	if !ok || i.Status != "canceled" || i.MR == nil || *i.MR != (MR{12, "Login error on top", "login-error"}) || i.Title != "Fix login" {
 		t.Fatalf("%v %+v %+v", ok, i, i.MR)
 	}
-	if i.Jobs[1].Name != "test" || !i.Jobs[2].Allowed || i.Jobs[1].Allowed {
+	if i.Jobs[1].Name != "test" || !i.Jobs[2].Allowed || len(i.Jobs[2].Tags) != 1 || i.Jobs[1].Allowed {
 		t.Errorf("%+v", i.Jobs)
 	}
 	// The pipeline after the merge runs for main: only its commit leads back, and not to the first one listed.

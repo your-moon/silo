@@ -91,10 +91,10 @@ func TestHowAPipelineStands(t *testing.T) {
 			t.Errorf("%s: %s, want %s", status, p.Status, want)
 		}
 	}
-	next := map[int64]gitlab.Job{2: {Name: "test"}, 3: {Name: "deploy", Status: "pending"}}
+	next := map[int64]gitlab.Job{2: {Name: "test"}, 3: {Name: "deploy", Status: "pending", Tags: []string{"prod"}}, 5: {Name: "notify", Status: "pending"}}
 	p = mk(good)
-	if p.Tell(told("push", "a", "running", nil, next)); p.Status != InLine {
-		t.Errorf("its next job has no runner yet: %s", p.Status)
+	if p.Tell(told("push", "a", "running", nil, next)); p.Status != InLine || p.Next == nil || p.Next.Name != "deploy" || p.Next.Tags[0] != "prod" {
+		t.Errorf("its next job has no runner yet: %s %+v", p.Status, p.Next)
 	}
 	next[4] = gitlab.Job{Name: "scan", Status: "running"}
 	p = mk(good)

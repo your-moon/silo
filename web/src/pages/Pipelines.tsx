@@ -205,7 +205,7 @@ function Peek(props: { c: Change; p: Pipeline; show: (id: number) => void; step:
           <h2>{say()[0]}</h2>
           <p>{say()[1]}</p>
           <Show when={props.p.Status === "canceled"}><p>It was canceled.</p></Show>
-          <Show when={props.p.Status === "queued"}><p class="hot">Its next job is waiting for a runner now.</p></Show>
+          <Show when={props.p.Status === "queued" && props.p.Next}>{(n) => <p class="hot">{n().Name} is in line now{n().Tags?.length ? `: it needs a runner tagged ${n().Tags!.join(" and ")}, and none has taken it yet` : ": no runner has taken it yet"}.</p>}</Show>
           <Show when={copy()}>{(t) => <p class="hot">{t().Pipelines.map((id) => `#${id}`).join(" and ")} ran the same commit at the same time, which cost {dur(t().S)} for nothing.</p>}</Show>
           <Show when={starved()}>{(r) => <p>{r().host} was short of CPU: while {r().name} ran, work stood in line for a core {pct(r().PCPU)} of the time.</p>}</Show>
         </div>

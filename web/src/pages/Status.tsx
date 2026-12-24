@@ -16,9 +16,11 @@ export function Status(props: { of: Server[]; tick: number }) {
   const say = () => {
     if (line()) return `${plural(line(), "job")} waiting${shown().length > 1 ? ` for ${full().length === 1 ? full()[0] : `${full().length} servers`}` : ""}`;
     if (!free() && jobs().length) return "All busy, nobody waiting";
-    return jobs().length ? `${plural(free(), "slot")} free` : "Free now";
+    const one = shown().length === 1 ? shown()[0]!.Host : "";
+    if (!jobs().length) return one ? `${one} is free` : "All servers are free";
+    return `${plural(free(), "slot")} free${one ? ` on ${one}` : ""}`;
   };
-  const next = () => (free() ? (line() ? "The other servers have free slots." : "A new job starts right away.") : line() ? "A new job goes to the end of the line." : "A new job starts when one of these ends.");
+  const next = () => (free() ? (line() ? "The other servers have free slots." : (shown().length === 1 ? "A job for this server starts right away." : "A new job starts right away.")) : line() ? "A new job goes to the end of the line." : "A new job starts when one of these ends.");
   return (
     <Show when={shown().length}>
       <section class="screen status" data-line={line() > 0 || undefined} aria-label="Runners now">

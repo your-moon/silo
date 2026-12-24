@@ -44,12 +44,19 @@ type pipelineJobView struct {
 	QueueSize     int64
 }
 
+// nextView is the job a pipeline in line waits to start, and the tags a runner needs for it.
+type nextView struct {
+	Name string
+	Tags []string
+}
+
 type pipelineView struct {
 	ID                          int64
 	Link, Project               string
 	Status                      string
 	WaitKnown, Running          bool
 	Source, Branch, SHA         string // from GitLab
+	Next                        *nextView
 	Start, End                  time.Time
 	ActiveS, RunS, WaitS, IdleS float64
 	Segs                        []ci.Seg
@@ -239,6 +246,9 @@ func pipelineOf(p ci.Pipeline, gitlab string) pipelineView {
 	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Status: p.Status, Running: p.Running, WaitKnown: p.WaitKnown,
 		Source: p.Source, Branch: p.Branch(), SHA: p.SHA,
 		Start: p.Start, End: p.End, ActiveS: p.ActiveS(), RunS: p.RunS, WaitS: p.WaitS, IdleS: p.IdleS, Segs: p.Segs, Why: p.Why, WaitedFor: p.WaitedFor}
+	if p.Next != nil {
+		v.Next = &nextView{p.Next.Name, p.Next.Tags}
+	}
 	for _, j := range p.Jobs {
 		at := func(t time.Time) float64 { return t.Sub(p.Start).Seconds() }
 		v.Jobs = append(v.Jobs, pipelineJobView{ID: j.ID, Link: gitlabPath(gitlab, p.Project, "jobs", j.ID), Runner: j.Runner, Host: j.Host, Name: j.Name, Stage: j.Stage,

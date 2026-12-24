@@ -12,7 +12,7 @@ export type Job = {
 };
 export type Status = "passed" | "warned" | "failed" | "canceled" | "manual" | "queued" | "running";
 export type Pipeline = {
-  ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; Start: string; End: string;
+  ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; Next: { Name: string; Tags: List<string> } | null; Start: string; End: string;
   ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;
 };
 export type Twice = { SHA: string; Pipelines: number[]; Jobs: string[]; S: number };

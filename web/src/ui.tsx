@@ -145,7 +145,7 @@ const MARKS = {
   failed: "M7.500 7.500l9 9M16.500 7.500l-9 9",
   canceled: "M7 12h10",
   manual: "M9.500 7.500v9M14.500 7.500v9",
-  queued: "M12 7.500V12l3 2",
+  queued: "M12 6v6.500l4 2.500",
 };
 const SAY = { passed: "passed", warned: "passed, a job that may fail did", failed: "failed", canceled: "canceled", manual: "waits for a manual step", queued: "waiting for a runner", running: "running" };
 

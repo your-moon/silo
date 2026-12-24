@@ -32,6 +32,8 @@ type Job struct {
 	Stage   string `json:"stage,omitempty"`
 	Status  string `json:"status,omitempty"`
 	Allowed bool   `json:"allowed,omitempty"` // allow_failure: its failure does not fail the pipeline
+
+	Tags []string `json:"tags,omitempty"` // a runner must have them all to take it
 }
 
 // Info is what GitLab says about one pipeline.
@@ -277,7 +279,8 @@ func (r *Reader) ask(ctx context.Context, base, token string, ref Ref, mrs map[s
 		var js []struct {
 			ID                  int64
 			Name, Stage, Status string
-			AllowFailure        bool `json:"allow_failure"`
+			AllowFailure        bool     `json:"allow_failure"`
+			Tags                []string `json:"tag_list"`
 			Commit              struct{ Title string }
 		}
 		h, err := r.get(ctx, at+"/jobs?include_retried=true&per_page=100&page="+url.QueryEscape(next), token, &js)
@@ -288,7 +291,7 @@ func (r *Reader) ask(ctx context.Context, base, token string, ref Ref, mrs map[s
 			return Info{}, err
 		}
 		for _, j := range js {
-			i.Jobs[j.ID] = Job{Name: j.Name, Stage: j.Stage, Status: j.Status, Allowed: j.AllowFailure}
+			i.Jobs[j.ID] = Job{Name: j.Name, Stage: j.Stage, Status: j.Status, Allowed: j.AllowFailure, Tags: j.Tags}
 			i.Title = j.Commit.Title
 		}
 		if next = h.Get("X-Next-Page"); len(js) == 0 {
