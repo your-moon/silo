@@ -73,43 +73,29 @@ func TestPageFlagsHostClockOffByMoreThanFiveMinutes(t *testing.T) {
 	s, ts := newServer(t)
 	post(t, ts, "Bearer s3cret", snapJSON("fast", 0, func(sn *scan.Snapshot) { sn.Time = now.Add(4 * time.Minute) }))
 	post(t, ts, "Bearer s3cret", snapJSON("slow", 7*time.Minute, nil))
-	_, body := get(t, ts, "/")
+	_, body := get(t, ts, "/api/v1/ui/hosts")
 	if strings.Contains(body, "clock +4m") {
 		t.Error("4 minutes is within tolerance")
 	}
 	if !strings.Contains(body, "clock -7m0s off the server") {
 		t.Errorf("a clock 7 minutes behind must be flagged:\n%s", body)
 	}
-	_, hp := get(t, ts, "/hosts/slow")
+	_, hp := get(t, ts, "/api/v1/ui/hosts/slow")
 	if !strings.Contains(hp, "off the server") {
 		t.Error("host page silent about the clock")
 	}
 	_ = s
 }
 
-func TestDashboardGroupFilterAndSearchWithoutJS(t *testing.T) {
+func TestHostsPageCarriesTheGroupsItFiltersBy(t *testing.T) {
 	e := newEnv(t)
 	os.WriteFile(e.fleet, []byte("groups:\n  ci: {hosts: [ci-1, ci-2]}\n  edge: {hosts: [edge-1]}\n"), 0o644)
 	for _, h := range []string{"ci-1", "ci-2", "edge-1"} {
 		e.push(t, "s3cret", h)
 	}
-	_, page, _ := e.req(t, "GET", "/", "", nil)
-	for _, want := range []string{"3 hosts", `<option value="ci"`, `<option value="edge"`, `<form method="get"`} {
-		if !strings.Contains(page, want) {
-			t.Errorf("missing %q", want)
-		}
-	}
-	_, page, _ = e.req(t, "GET", "/?group=ci", "", nil)
-	if !strings.Contains(page, "/hosts/ci-1") || !strings.Contains(page, "/hosts/ci-2") || strings.Contains(page, "/hosts/edge-1") || !strings.Contains(page, "3 hosts, 2 shown") {
-		t.Errorf("group=ci:\n%s", page)
-	}
-	_, page, _ = e.req(t, "GET", "/?group=ci&q=2", "", nil)
-	if strings.Contains(page, "/hosts/ci-1") || !strings.Contains(page, "/hosts/ci-2") {
-		t.Errorf("group=ci&q=2:\n%s", page)
-	}
-	_, page, _ = e.req(t, "GET", "/?q=EDGE", "", nil)
-	if !strings.Contains(page, "/hosts/edge-1") || strings.Contains(page, "/hosts/ci-1") {
-		t.Errorf("q=EDGE:\n%s", page)
+	_, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
+	if !strings.Contains(page, `"Groups":{"ci":["ci-1","ci-2"],"edge":["edge-1"]}`) || strings.Count(page, `"Host":"edge-1","Crit"`) != 1 {
+		t.Errorf("%s", page)
 	}
 }
 
@@ -218,8 +204,8 @@ func TestPageShowsWebhookFailureWithoutTheSecret(t *testing.T) {
 	e.s.Alerts.Sleep = func(time.Duration) {}
 	e.req(t, "POST", "/api/v1/snapshots", "Bearer s3cret", snapJSON("h", 0, func(sn *scan.Snapshot) { sn.Time = now; sn.Disks[0].Used, sn.Disks[0].Free = 97<<30, 3<<30 }))
 	e.s.Alerts.Round(t.Context())
-	_, page, _ := e.req(t, "GET", "/", "", nil)
-	if !strings.Contains(page, "alert webhook "+bad.URL+" did not take its firing message") || strings.Contains(page, "secret-token-123") {
+	_, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
+	if !strings.Contains(page, `"Webhook":"`+bad.URL+`","Event":"firing"`) || strings.Contains(page, "secret-token-123") {
 		t.Fatalf("failure not shown, or the secret leaked:\n%s", page)
 	}
 }
@@ -259,15 +245,15 @@ func TestFleetPageRendersFiftyHostsUnder200ms(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	t0 := time.Now()
-	code, body := get(t, ts, "/")
+	code, body := get(t, ts, "/api/v1/ui/hosts")
 	cold := time.Since(t0)
-	if code != 200 || !strings.Contains(body, "50 hosts") {
+	if code != 200 || strings.Count(body, `"FreeKeep"`) != 50 {
 		t.Fatalf("%d %.300s", code, body)
 	}
 	var worst time.Duration
 	for i := 0; i < 5; i++ {
 		t0 = time.Now()
-		get(t, ts, "/")
+		get(t, ts, "/api/v1/ui/hosts")
 		if d := time.Since(t0); d > worst {
 			worst = d
 		}
@@ -275,12 +261,12 @@ func TestFleetPageRendersFiftyHostsUnder200ms(t *testing.T) {
 	// one host just pushed: only it is re-read
 	s.invalidate("host-07")
 	t0 = time.Now()
-	get(t, ts, "/")
+	get(t, ts, "/api/v1/ui/hosts")
 	afterPush := time.Since(t0)
 	// ten seconds later the view is rebuilt from the cached stores (ages move with the clock)
 	s.Now = func() time.Time { return now.Add(15 * time.Second) }
 	t0 = time.Now()
-	get(t, ts, "/")
+	get(t, ts, "/api/v1/ui/hosts")
 	rebuilt := time.Since(t0)
 	t.Logf("fleet page, 50 hosts x %d snapshots: cold (first view after start) %v, repeat view %v, view rebuilt after 10 s %v, after one host pushed %v", 48*4+8*24, cold, worst, rebuilt, afterPush)
 	if worst > 200*time.Millisecond || afterPush > 200*time.Millisecond || rebuilt > 200*time.Millisecond {
@@ -347,21 +333,21 @@ func TestPushedJobsAreSanityChecked(t *testing.T) {
 	}
 }
 
-// The fleet page shows the CI section from pushed snapshots and jobs.
-func TestFleetPageShowsJobTimesPerProjectAndHost(t *testing.T) {
+// The CI page shows job times from pushed snapshots and jobs.
+func TestCIPageShowsJobTimesPerProjectAndHost(t *testing.T) {
 	_, ts := newServer(t)
 	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, jobPayload(1, 2, 3)))
 	post(t, ts, "Bearer s3cret", snapJSON("ci-2", time.Minute, func(s *scan.Snapshot) {
 		jobPayload(4)(s)
 		s.JobsNote = "journal not readable by this user (needs group systemd-journal)"
 	}))
-	code, body := get(t, ts, "/")
+	code, body := get(t, ts, "/api/v1/ui/jobs")
 	if code != 200 {
 		t.Fatal(code)
 	}
-	for _, want := range []string{"CI speed", "acme/lint-bot", "3 jobs, p50 8 s, p90 8 s", "1 jobs", "Runner tokens", "r-ci-1", "systemd-journal"} {
+	for _, want := range []string{"acme/lint-bot", `"Jobs":3,"Failed":0,"P50S":7.57,"P90S":7.57`, `"Jobs":1,"Failed":0`, "r-ci-1", "systemd-journal"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("fleet page lacks %q", want)
+			t.Errorf("page lacks %q", want)
 		}
 	}
 }

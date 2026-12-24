@@ -135,15 +135,15 @@ func TestReadsAreOpenAndRender(t *testing.T) {
 	s.Now = func() time.Time { return now.Add(-50 * time.Minute) } // stale: > 3 x 15 min
 	post(t, ts, "Bearer s3cret", snapJSON("ci-2", 0, func(sn *scan.Snapshot) { sn.Time = s.Now() }))
 	s.Now = func() time.Time { return now }
-	code, body := get(t, ts, "/")
-	if code != 200 || !strings.Contains(body, "ci-1") || !strings.Contains(body, "ci-2") || !strings.Contains(body, "1 warn") || !strings.Contains(body, `content="60"`) {
-		t.Fatalf("dashboard %d\n%.600s", code, body)
+	code, body := get(t, ts, "/api/v1/ui/hosts")
+	if code != 200 || !strings.Contains(body, "ci-1") || !strings.Contains(body, "ci-2") || !strings.Contains(body, `"Warn":1`) {
+		t.Fatalf("hosts %d\n%.600s", code, body)
 	}
-	code, body = get(t, ts, "/hosts/ci-1")
-	if code != 200 || !strings.Contains(body, "Disk report: ci-1") || !strings.Contains(body, "over by") {
+	code, body = get(t, ts, "/api/v1/ui/hosts/ci-1")
+	if code != 200 || !strings.Contains(body, `"Host":"ci-1"`) || !strings.Contains(body, "over by") {
 		t.Fatalf("host page %d", code)
 	}
-	if _, body = get(t, ts, "/hosts/ci-2"); !strings.Contains(body, "last scan reached the server") {
+	if _, body = get(t, ts, "/api/v1/ui/hosts/ci-2"); !strings.Contains(body, "last scan reached the server") {
 		t.Error("stale alert missing for ci-2")
 	}
 	if code, _ = get(t, ts, "/hosts/nope"); code != 404 {
@@ -212,11 +212,11 @@ func TestMemoDirIsNotListedAsHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	post(t, ts, "Bearer s3cret", snapJSON("ci-1", 5*time.Minute, nil))
-	code, body := get(t, ts, "/")
+	code, body := get(t, ts, "/api/v1/ui/hosts")
 	if code != 200 {
 		t.Fatalf("dashboard %d", code)
 	}
-	if strings.Contains(body, "host memo") {
+	if !strings.Contains(body, `"Missing":null`) || strings.Contains(body, `"Host":"memo"`) {
 		t.Fatalf("internal memo directory was listed as a host:\n%s", body)
 	}
 	resp := post(t, ts, "Bearer s3cret", snapJSON("memo", time.Minute, nil))

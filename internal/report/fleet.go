@@ -2,11 +2,8 @@ package report
 
 import (
 	"fmt"
-	"html/template"
-	"io"
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/your-moon/silo/internal/alerts"
@@ -94,23 +91,6 @@ func SortRows(rows []FleetRow) {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Before(rows[j]) })
 }
 
-// FilterRows keeps the rows whose host is in members (nil: no group filter)
-// and whose name contains q (case-insensitive; empty: all).
-func FilterRows(rows []FleetRow, members map[string]bool, q string) []FleetRow {
-	q = strings.ToLower(strings.TrimSpace(q))
-	var out []FleetRow
-	for _, r := range rows {
-		if members != nil && !members[r.Host] {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(r.Host), q) {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
 // RelevantMounts are the mounts worth ranking as a host's worst disk: those that hold a configured cache, a
 // clean root or the Docker data root (every scanned item sits on one of them). /boot is full on every host
 // and says nothing about CI. With no such mount (nothing scanned yet) the set is empty and every disk counts.
@@ -162,8 +142,10 @@ func Row(h *insight.Host, o FleetOpts) FleetRow {
 		r.Cleanup += ", " + lastCheckShort(lc)
 	}
 	if la := h.Snap.LastApply; la != nil {
-		r.Cleanup = fmt.Sprintf("%s ago, %s freed, %d done, %d failed", plan.Age(h.Age+h.Snap.Time.Sub(la.Time)), units.Human(la.FreedBytes), la.Done, la.Failed)
-		r.CleanupFailed = la.Failed > 0
+		r.Cleanup = fmt.Sprintf("%s ago, %s freed", plan.Age(h.Age+h.Snap.Time.Sub(la.Time)), units.Human(la.FreedBytes))
+		if r.CleanupFailed = la.Failed > 0; r.CleanupFailed {
+			r.Cleanup += fmt.Sprintf(", %d failed", la.Failed)
+		}
 	}
 	if a := h.Snap.Agent; a != nil {
 		r.Version = a.Version
@@ -204,17 +186,13 @@ func skewText(d time.Duration) string {
 
 // FleetOpts is what the fleet page needs besides the hosts.
 type FleetOpts struct {
-	Refresh       bool
 	ServerVersion string
 	Meta          map[string]HostMeta
 	FleetNotice   string
 	Topo          *topo.View
 	Failures      []alerts.Failure // alert webhooks that did not take their last message
 
-	Groups  []string        // every group name in fleet.yaml, for the filter
-	Group   string          // the group asked for ("" = all)
-	Members map[string]bool // that group's hosts; nil with a non-empty Group = no such group
-	Query   string          // host name search
+	Groups map[string][]string // the hosts of every group in fleet.yaml, for the filter
 
 	GitLab string // gitlab_url: link GitLab project ids to its web UI; empty = no project links
 
@@ -238,72 +216,74 @@ type skippedView struct {
 	Last    string
 }
 
-type fleetPage struct {
-	Refresh      bool
-	Rows         []fleetRowView
-	Total, Shown int
-	CritHosts    int
-	Missing      []string
-	Notice       string
-	Services     []serviceView
-	Failures     []failureView
-	Groups       []string
-	Group, Query string
-	NoSuchGroup  bool
-	CI           ciPage
-	DBs          []dbHostView
-	Skipped      []skippedView
-	BuildCache   []buildCacheView
+// HostsPage is the fleet: what needs attention, then one row per host, riskiest first.
+type HostsPage struct {
+	Rows     []fleetRowView
+	Alerts   []alertView
+	Figures  []figure
+	Missing  []string // hosts with no readable scan
+	Notice   string   // fleet.yaml refused
+	Services []serviceView
+	Failures []failureView
+	Groups   map[string][]string
 }
 
 type fleetRowView struct {
 	FleetRow
-	Disk, FreeKeep, Days, Age, SkewNote string
-	Hot                                 bool
+	FreeKeep, Days, Age string
+	Hot                 bool
+	Meter               meter
+	Spark               *chart
 }
+
+// figure is one number of the pool as a whole.
+type figure struct{ Label, Value, Note string }
 
 type failureView struct {
 	Webhook, Event, Key, Error, When string
 	Pending                          int
 }
 
-// Fleet writes the fleet page: one line per host, riskiest first. The table
-// is the only per-host content; hosts link to their own page.
-func Fleet(w io.Writer, hosts []*insight.Host, missing []string, now time.Time, o FleetOpts) error {
+// Fleet builds the hosts page.
+func Fleet(hosts []*insight.Host, missing []string, now time.Time, o FleetOpts) HostsPage {
 	rows := make([]FleetRow, 0, len(hosts))
+	byName := make(map[string]*insight.Host, len(hosts))
 	for _, h := range hosts {
 		rows = append(rows, Row(h, o))
+		byName[h.Name] = h
 	}
 	SortRows(rows)
-	pg := fleetPage{Refresh: o.Refresh, Total: len(rows), Missing: missing, Notice: o.FleetNotice, Groups: o.Groups, Group: o.Group, Query: o.Query}
-	var members map[string]bool
-	if o.Group != "" {
-		members = o.Members
-		if members == nil {
-			members = map[string]bool{}
-			pg.NoSuchGroup = true
-		}
-	}
-	rows = FilterRows(rows, members, o.Query)
-	pg.Shown = len(rows)
+	pg := HostsPage{Missing: missing, Notice: o.FleetNotice, Groups: o.Groups, Figures: figures(rows, o, now)}
+	var warns []alertView
 	for _, r := range rows {
-		v := fleetRowView{FleetRow: r, Age: plan.Age(r.ScanAge), Disk: "-", FreeKeep: "-", Days: "-"}
+		v := fleetRowView{FleetRow: r, Age: plan.Age(r.ScanAge), FreeKeep: "-", Days: "-"}
+		h := byName[r.Host]
 		if r.Mount != "" {
-			v.Disk = fmt.Sprintf("%s %.0f%% used", r.Mount, r.UsedPct)
 			v.FreeKeep = units.Human(r.Free)
 			if r.HasKeep {
 				v.FreeKeep += " / " + units.Human(r.Keep)
 				v.Hot = r.Free < r.Keep
 			}
+			for _, d := range h.Disks {
+				if d.Disk.Mount == r.Mount {
+					v.Meter = newMeter(d.Disk.Used, d.Disk.Free, r.Keep, r.HasKeep)
+					v.Spark = newChart(h.DiskPts[r.Mount], d.Disk.Used, d.Disk.Free, r.Keep, r.HasKeep)
+				}
+			}
 		}
 		if r.HasDays {
 			v.Days = fmt.Sprintf("%.1f d", r.DaysFull)
 		}
-		if r.Crit > 0 {
-			pg.CritHosts++
+		for _, a := range h.Alerts {
+			if a.Level == alerts.Crit {
+				pg.Alerts = append(pg.Alerts, newAlert(h.Name, a))
+			} else {
+				warns = append(warns, newAlert(h.Name, a))
+			}
 		}
 		pg.Rows = append(pg.Rows, v)
 	}
+	pg.Alerts = append(pg.Alerts, warns...)
 	for _, f := range o.Failures {
 		pg.Failures = append(pg.Failures, failureView{f.Webhook, f.Event, f.Key, f.Error, plan.Age(now.Sub(f.Time)) + " ago", f.Pending})
 	}
@@ -319,12 +299,64 @@ func Fleet(w io.Writer, hosts []*insight.Host, missing []string, now time.Time, 
 			pg.Services = append(pg.Services, x)
 		}
 	}
-	pg.CI = buildCI(o.CI, o.Prewarm, o.Pools, o.GitLab, now)
-	pg.DBs = dbViews(o.CI, now)
-	for _, b := range o.BuildCache {
-		pg.BuildCache = append(pg.BuildCache, buildCacheView{Proto: b.Proto, Entries: fmt.Sprint(b.Entries), Size: units.Human(b.Bytes),
-			Hits: fmt.Sprint(b.Hits), Misses: fmt.Sprint(b.Misses), Rate: fmt.Sprintf("%.0f%%", 100*b.HitRate()), Puts: fmt.Sprint(b.Puts), Rejected: fmt.Sprint(b.Rejected)})
+	return pg
+}
+
+// figures sums up the whole pool, whatever the filter shows. A figure with nothing behind it is left out.
+func figures(rows []FleetRow, o FleetOpts, now time.Time) []figure {
+	var out []figure
+	var soonest *FleetRow
+	for i := range rows {
+		if rows[i].HasDays && (soonest == nil || rows[i].DaysFull < soonest.DaysFull) {
+			soonest = &rows[i]
+		}
 	}
+	if soonest != nil {
+		out = append(out, figure{"Soonest to fill", fmt.Sprintf("%.1f days", soonest.DaysFull), soonest.Host + " " + soonest.Mount})
+	}
+	var cleared int64
+	evictions, jobs := 0, 0
+	for _, h := range o.CI {
+		if h.Snap != nil {
+			for _, e := range h.Snap.Evictions {
+				if now.Sub(e.Time) <= ci.Window {
+					evictions++
+					cleared += e.Bytes
+				}
+			}
+		}
+		for _, j := range h.Jobs {
+			if now.Sub(j.Time) <= ci.Window {
+				jobs++
+			}
+		}
+	}
+	if evictions > 0 {
+		out = append(out, figure{"Cleared, 7 days", units.Human(cleared), fmt.Sprintf("%d evictions", evictions)})
+	}
+	if jobs > 0 {
+		out = append(out, figure{"CI jobs, 7 days", fmt.Sprint(jobs), onHosts(len(o.CI))})
+	}
+	hits, saved := 0, 0.0
+	for _, m := range o.Memo {
+		hits += m.Hits
+		saved += m.SavedS
+	}
+	if hits > 0 {
+		out = append(out, figure{"Saved by skipping", fmt.Sprintf("%.0f min", saved/60), fmt.Sprintf("%d steps skipped", hits)})
+	}
+	return out
+}
+
+// JobTimesPage is job times per project and runner pool, and the steps silo memo skipped.
+type JobTimesPage struct {
+	ciPage
+	Skipped []skippedView
+}
+
+// JobTimes builds the job times page.
+func JobTimes(now time.Time, o FleetOpts) JobTimesPage {
+	pg := JobTimesPage{ciPage: buildCI(o.CI, o.Prewarm, o.Pools, o.GitLab, now)}
 	for _, m := range o.Memo {
 		v := skippedView{Project: m.Label, Hits: m.Hits, Misses: m.Misses, Minutes: fmt.Sprintf("%.1f", m.SavedS/60), Last: "-"}
 		if !m.LastHit.IsZero() {
@@ -332,77 +364,35 @@ func Fleet(w io.Writer, hosts []*insight.Host, missing []string, now time.Time, 
 		}
 		pg.Skipped = append(pg.Skipped, v)
 	}
-	return fleetTpl.Execute(w, pg)
+	return pg
 }
 
-var fleetTpl = template.Must(template.New("fleet").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{{if .Refresh}}<meta http-equiv="refresh" content="60">{{end}}
-<title>Silo pool</title>
-<style>
-:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--warn:#b00020;--lnk:#1a55c8}
-@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e6e6e6;--mut:#9a9a9a;--line:#333;--warn:#ff6b6b;--lnk:#8ab4ff}}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:1180px;margin:2rem auto;padding:0 1rem}
-a{color:var(--lnk)}
-h1{font-size:1.4rem}h3{font-size:1.05rem;margin-top:1.8rem;border-bottom:1px solid var(--line);padding-bottom:.2rem}
-table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:.25rem .6rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
-td.n,th.n{text-align:right;white-space:nowrap}.mut{color:var(--mut)}.warn{color:var(--warn)}
-form{margin:.8rem 0}input,select,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);padding:.15rem .4rem}
-</style></head><body>
-<h1>Silo pool</h1>
-<p class="mut">{{.Total}} hosts{{if ne .Shown .Total}}, {{.Shown}} shown{{end}}{{if .CritHosts}}, <span class="warn">{{.CritHosts}} with a critical alert</span>{{end}}. Riskiest first. This page deletes nothing. {{if .Refresh}}Refreshes every 60 s.{{end}}</p>
-<form method="get" action="/">{{if .Groups}}<label>Group <select name="group"><option value="">all</option>{{$g := .Group}}{{range .Groups}}<option value="{{.}}"{{if eq . $g}} selected{{end}}>{{.}}</option>{{end}}</select></label> {{end}}<label>Host <input type="search" name="q" value="{{.Query}}" placeholder="name contains"></label> <button type="submit">Filter</button>{{if or .Group .Query}} <a href="/">clear</a>{{end}}</form>
-{{if .NoSuchGroup}}<p class="warn">No group {{.Group}} in fleet.yaml.</p>{{end}}
-{{range .Missing}}<p class="warn">host {{.}}: no readable scan</p>{{end}}
-{{if .Notice}}<p class="warn">{{.Notice}}</p>{{end}}
-{{range .Failures}}<p class="warn">alert webhook {{.Webhook}} did not take its {{.Event}} message for {{.Key}} ({{.When}}): {{.Error}}. {{.Pending}} message(s) wait.</p>{{end}}
-<table><tr><th>Host</th><th>Worst disk</th><th class="n">Free / keep</th><th class="n">Days to full</th><th>Alerts</th><th>Last cleanup</th><th>Version</th><th>Scan age</th><th>Flags</th></tr>
-{{range .Rows}}<tr><td><a href="/hosts/{{.Host}}">{{.Host}}</a></td><td>{{.Disk}}</td><td class="n{{if .Hot}} warn{{end}}">{{.FreeKeep}}</td><td class="n">{{.Days}}</td><td>{{if .Crit}}<span class="warn">{{.Crit}} crit</span>{{end}}{{if and .Crit .Warn}}, {{end}}{{if .Warn}}{{.Warn}} warn{{end}}{{if not (or .Crit .Warn)}}none{{end}}</td><td{{if .CleanupFailed}} class="warn"{{end}}>{{.Cleanup}}</td><td{{if .Drift}} class="warn"{{end}}>{{if .Version}}{{.Version}}{{else}}-{{end}}{{if .Drift}} (drift){{end}}</td><td{{if .Stale}} class="warn"{{end}}>{{.Age}}</td><td class="warn">{{range $i, $f := .Flags}}{{if $i}}, {{end}}{{$f}}{{end}}</td></tr>{{else}}<tr><td colspan="9" class="mut">No host matches.</td></tr>{{end}}</table>
-{{if .Services}}<h3>Shared services</h3>
-<p class="mut">Used by several hosts. Measure only: cleanup never touches them and they count against no owner budget.</p>
-<table><tr><th>Service</th><th>Kind</th><th>Host</th><th>Where</th><th class="n">Size</th><th class="n">Growth, 7 d</th><th>Used by</th></tr>
-{{range .Services}}<tr><td>{{.Name}}</td><td>{{.Kind}}</td><td>{{.Host}}</td><td>{{.Where}}</td><td class="n">{{.Size}}</td><td class="n">{{.Rate}}</td><td>{{.UsedBy}}</td></tr>{{end}}</table>{{end}}
-{{with .CI}}{{if .Any}}<h2 id="ci">CI speed</h2>
-<p class="mut">Job times come from each runner's own journal (no GitLab token); p50 and p90 are of the jobs that passed, over 7 days. Runners are compared only inside a pool (runners that accept the same jobs, fleet.yaml runner_pools); a runner in no pool is listed and never compared.</p>
-<table><tr><th>Host</th><th class="n">Jobs, 7 d</th><th class="n">Evictions, 7 d</th><th class="n">of which shared caches</th><th></th></tr>
-{{range .HostLines}}<tr><td>{{.Host}}</td><td class="n">{{.Jobs}}</td><td class="n">{{.Evictions}}</td><td class="n">{{.Shared}}</td><td{{if .Bad}} class="warn"{{end}}>{{.Note}}</td></tr>{{end}}</table>
-{{if .Projects}}<h3>Job times per project, by runner pool</h3>
-<table><tr><th>Project</th><th class="n">Jobs</th><th class="n">Failed</th><th>Runners</th><th></th></tr>
-{{range .Projects}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Project}}</a>{{else}}{{.Project}}{{end}}</td><td class="n">{{.Jobs}}</td><td class="n">{{.Failed}}</td><td>{{range $i, $p := .Pools}}{{if $i}}<br>{{end}}<span class="mut">{{$p.Heading}}</span>{{range $p.Lines}}<br>{{.}}{{end}}{{end}}{{range .Evicted}}<br><span class="mut">{{.}}</span>{{end}}</td><td class="warn">{{.Note}}</td></tr>{{end}}</table>
-{{if $.CI.ProjMore}}<p class="mut">{{$.CI.ProjMore}} not shown.</p>{{end}}{{end}}
-{{if .Warm}}<h3>Warmth: where each project's caches are kept</h3>
-<p class="mut">Checkouts are the runner's git working copies, caches its per-project cache volumes. A project is flagged cold on a host only when a runner there would keep that kind of cache (shell runner: checkout, docker runner: cache volume), none is kept, and another host running a runner of the same pool keeps some. A directory on a shared mount counts as kept on every host that mounts it.</p>
-<table><tr><th>Project</th>{{range .Hosts}}<th>{{.}}</th>{{end}}<th></th></tr>
-{{range .Warm}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Project}}</a>{{else}}{{.Project}}{{end}}</td>{{range .Cells}}<td>{{.}}</td>{{end}}<td class="warn">{{.Cold}}</td></tr>{{end}}</table>
-{{if .WarmMore}}<p class="mut">{{.WarmMore}} not shown.</p>{{end}}{{end}}
-{{if .Dups}}<h3>The same cache on several hosts</h3>
-<table><tr><th>Cache</th><th>Kind</th><th class="n">Total</th><th>Per host</th></tr>
-{{range .Dups}}<tr><td>{{.Identity}}</td><td>{{.Kind}}</td><td class="n">{{.Total}}</td><td>{{range $i, $h := .Hosts}}{{if $i}}<br>{{end}}{{$h}}{{end}}{{if .Shared}}<br><span class="mut">{{.Shared}}</span>{{end}}</td></tr>{{end}}</table>{{end}}
-{{if .Runners}}<h3>Runner tokens</h3>
-<table><tr><th>Runner</th><th>Name</th><th>Host</th><th class="n">Jobs, 7 d</th><th>Last job</th></tr>
-{{range .Runners}}<tr><td>{{.Runner}}</td><td>{{.Name}}</td><td>{{.Host}}</td><td class="n">{{.Jobs}}</td><td>{{.Last}}</td></tr>{{end}}</table>{{end}}
-{{if .Prewarm}}<h3>Pre-warmed base images</h3>
-<table><tr><th>Host</th><th>Image</th><th>State</th><th>Last attempt</th></tr>
-{{range .Prewarm}}<tr><td>{{.Host}}</td><td>{{.Image}}</td><td{{if .Bad}} class="warn"{{end}}>{{.State}}</td><td>{{.When}}</td></tr>{{end}}</table>{{end}}
-{{end}}{{end}}
-{{if .DBs}}<h2 id="databases">Warm databases</h2>
-<p class="mut">A migrated database is a cache keyed by its migrations. A CI job that leases one gets a copy of the template in milliseconds; only the first job of a new key runs the migrations. Templates live in RAM (a tmpfs) and the idlest go first when RAM or the template limit is short; leases are dropped when released or past their TTL.</p>
-{{range .DBs}}<h3>{{.Host}} <span class="mut">{{.Engine}}, {{.RAM}}</span></h3>
-<p>{{.Rate}}.{{if .Note}} <span class="{{if .Bad}}warn{{end}}">{{.Note}}</span>{{end}}</p>
-{{if .Templates}}<table><tr><th>Template key</th><th>Built by</th><th class="n">Size</th><th class="n">Build time</th><th>Built</th><th>Last lease</th><th class="n">Leases</th></tr>
-{{range .Templates}}<tr><td>{{.Name}}</td><td>{{.Project}}</td><td class="n">{{.Size}}</td><td class="n">{{.Build}}</td><td>{{.Built}}</td><td>{{.Last}}</td><td class="n">{{.Leases}}</td></tr>{{end}}</table>{{else}}<p class="mut">No template kept.</p>{{end}}
-{{if .Leases}}<table><tr><th>Live lease</th><th>Project</th><th>Job</th><th class="n">Size</th><th class="n">TTL left</th></tr>
-{{range .Leases}}<tr><td>{{.Name}}</td><td>{{.Project}}</td><td>{{.Holder}}</td><td class="n">{{.Size}}</td><td class="n">{{.Left}}</td></tr>{{end}}</table>{{end}}
-{{if .Projects}}<table><tr><th>Project, 7 d</th><th class="n">Copies (hit)</th><th class="n">Avg copy</th><th class="n">Builds</th><th class="n">Avg build</th></tr>
-{{range .Projects}}<tr><td>{{.Project}}</td><td class="n">{{.Hits}}</td><td class="n">{{.HitMS}}</td><td class="n">{{.Builds}}</td><td class="n">{{.BuildMS}}</td></tr>{{end}}</table>{{end}}
-{{end}}{{end}}
-{{if .BuildCache}}<h2 id="build-cache">Build cache</h2>
-<p class="mut">The pool server's remote build cache: a CI job's build tool stores task outputs here and the next job, on any runner, takes them instead of running the task. One row per protocol. Entries and size are what is on disk now; hits, misses and stores count since the server started. Entries are kept per project and the oldest used go first when the disk is short.</p>
-<table><tr><th>Protocol</th><th class="n">Entries</th><th class="n">Size</th><th class="n">Hits</th><th class="n">Misses</th><th class="n">Hit rate</th><th class="n">Stored</th><th class="n">Refused (too large)</th></tr>
-{{range .BuildCache}}<tr><td>{{.Proto}}</td><td class="n">{{.Entries}}</td><td class="n">{{.Size}}</td><td class="n">{{.Hits}}</td><td class="n">{{.Misses}}</td><td class="n">{{.Rate}}</td><td class="n">{{.Puts}}</td><td class="n">{{.Rejected}}</td></tr>{{end}}</table>{{end}}
-{{if .Skipped}}<h2 id="skipped">Skipped steps</h2>
-<p class="mut">Steps run through <code>silo memo</code> that were skipped because the same project had already passed them on exactly the same inputs. A miss is a lookup that found nothing, so the step ran. Minutes saved are the recorded run times of the skipped runs.</p>
-<table><tr><th>Project</th><th class="n">Hits</th><th class="n">Misses</th><th class="n">Minutes saved</th><th>Last hit</th></tr>
-{{range .Skipped}}<tr><td>{{.Project}}</td><td class="n">{{.Hits}}</td><td class="n">{{.Misses}}</td><td class="n">{{.Minutes}}</td><td>{{.Last}}</td></tr>{{end}}</table>{{end}}
-</body></html>
-`))
+// CachesPage is what the pool keeps warm: the build cache, where each project is warm, duplicate caches, warm
+// databases and pre-warmed images.
+type CachesPage struct {
+	Hosts      []string // the columns of Warm
+	Warm       []warmView
+	WarmMore   string
+	Dups       []dupView
+	Prewarm    []prewarmView
+	DBs        []dbHostView
+	BuildCache []buildCacheView
+}
+
+// Caches builds the caches page.
+func Caches(now time.Time, o FleetOpts) CachesPage {
+	c := buildCI(o.CI, o.Prewarm, o.Pools, o.GitLab, now)
+	pg := CachesPage{Hosts: c.Hosts, Warm: c.Warm, WarmMore: c.WarmMore, Dups: c.Dups, Prewarm: c.Prewarm, DBs: dbViews(o.CI, now)}
+	for _, b := range o.BuildCache {
+		pg.BuildCache = append(pg.BuildCache, buildCacheView{Proto: b.Proto, Entries: fmt.Sprint(b.Entries), Size: units.Human(b.Bytes),
+			Hits: fmt.Sprint(b.Hits), Misses: fmt.Sprint(b.Misses), Rate: fmt.Sprintf("%.0f%%", 100*b.HitRate()), Puts: fmt.Sprint(b.Puts), Rejected: fmt.Sprint(b.Rejected)})
+	}
+	return pg
+}
+
+func onHosts(n int) string {
+	if n == 1 {
+		return "on 1 host"
+	}
+	return fmt.Sprintf("on %d hosts", n)
+}

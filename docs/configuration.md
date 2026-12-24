@@ -144,7 +144,7 @@ The pool server's file. Beside the keys below, `defaults`, each group and each h
 
 | key | meaning |
 | --- | --- |
-| `gitlab_url` | The GitLab that job tokens are verified against (`GET <gitlab_url>/api/v4/job`). It must be an `http://` or `https://` URL. Without it every `silo memo` lookup misses and every record or build cache write is refused. Project ids on the pages also link to it. |
+| `gitlab_url` | The GitLab that job tokens are verified against (`GET <gitlab_url>/api/v4/job`). It must be an `http://` or `https://` URL. Without it every `silo memo` lookup misses and every record or build cache write is refused. Project ids on the pages also link to it. With `silo serve --gitlab-token-file` it is also asked, over https only, about the pipelines the runners took jobs of. |
 | `runner_pools` | Map of pool name to a list of runner names (the `runner_name` the runner journal logs). The CI speed section compares job times only inside a pool. A runner may be in one pool only. |
 | `defaults` | `silo.yaml` keys for every host. A host the file does not name gets `defaults` with `mode` forced to `observe`. |
 | `groups` | Map of group name to a group entry. |
@@ -172,7 +172,7 @@ The POST body is JSON with `event` (`firing` or `resolved`), `host`, `key`, `lev
 and `time`. Each alert is sent once (state in `alerts-state.json` in the data directory, so a restart does not
 repeat it); when it stops firing a `resolved` message is sent. A POST has a 10 second timeout and is retried 3
 times (after 1, 3 and 9 seconds) on network errors, 5xx and 429. A webhook that fails a whole round is left alone
-for 5 minutes. Failures show on the fleet page (the webhook host only, never its path or token).
+for 5 minutes. Failures show on the Hosts page (the webhook host only, never its path or token).
 
 ```yaml
 alerts:

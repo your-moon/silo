@@ -38,11 +38,14 @@ Layers that limit it:
 
 | route | who may call it |
 | --- | --- |
-| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/metrics`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths, Prometheus metrics and job durations. |
+| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/metrics`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths, Prometheus metrics, job durations, the hardware and load of a host and the names of its busiest programs (never their arguments). |
 | `GET /install.sh`, `/deploy/<unit>`, `/download/silo` | anyone who can reach the port. The binary comes with a sha256 header that the installer checks, but the header comes from the same server, so this protects against a bad download, not against a hostile network. |
 | `POST /api/v1/join` | anyone with the **enroll token**; rate-limited to 10 attempts a minute. Gives the caller its own host token. |
-| `POST /api/v1/snapshots`, `GET /api/v1/config/<host>` | a **host token**, for that host only. A host cannot push as, or fetch the config of, another host. |
+| `POST /api/v1/snapshots`, `POST /api/v1/pulse`, `GET /api/v1/config/<host>` | a **host token**, for that host only. A host cannot push as, or fetch the config of, another host. |
 | `GET\|POST /api/v1/memo/<key>`, `GET\|HEAD\|PUT /gradle/cache/<key>`, `GET\|HEAD\|PUT /go/cache/<key>` | a GitLab **job token**, verified with GitLab. |
+
+The scan reads `/etc/gitlab-runner/config.toml`, which also holds the runners' tokens. It keeps `concurrent` and each
+runner's `name`, `limit` and `executor`; nothing else of the file is stored, logged or sent.
 
 Host tokens are stored only as a sha256 in `DATA/hosts.json`. `silo hosts revoke NAME` makes a host's token fail
 at once. Tokens are never printed or passed as arguments (`SILO_ENROLL_TOKEN` and token files are used instead).
@@ -67,6 +70,19 @@ What you must do:
   curl -fsS http://SERVER:4180/install.sh | sudo --preserve-env=SILO_ENROLL_TOKEN sh -s -- agent
   ```
 - Turn off the legacy shared token with `--no-legacy-token` once every host has joined.
+
+## The GitLab reading token
+
+`silo serve --gitlab-token-file FILE` is optional. Without it Silo asks GitLab nothing about pipelines.
+
+- **Give it `read_api` and nothing more**, best as a token of a bot user or a group that sees only the projects your
+  runners serve. Silo sends `GET` requests only, to `gitlab_url`, over https (or to localhost), and follows no redirect.
+- Keep the file at mode 0640 root:silo. On a host whose CI jobs may use Docker, a job can read any file of that host:
+  run the pool server on another machine, or accept that such a job can read what the token can.
+- The answers are kept in `DATA/gitlab.json`: titles of merge requests and commits, branches, job names, results, and
+  the display name of who started each pipeline. No user name or email address is kept.
+- **Titles, branches and those names then show to everyone who can open the dashboard**, which has no login, whatever their rights
+  in GitLab are.
 
 ## Job-token verification
 
@@ -100,4 +116,4 @@ engine with `fsync` off. Do not put anything you need to keep in it. See
 
 Snapshots contain host names, mount points, cache and image names, owners and project paths, sizes and times, job
 ids and durations (never job output, variables or tokens). Alert webhooks receive host, key, level and a one-line
-message. The fleet page shows the webhook host of a failing alert route, never its path or token.
+message. The Hosts page shows the webhook host of a failing alert route, never its path or token.

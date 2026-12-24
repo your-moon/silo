@@ -63,8 +63,8 @@ func TestBuildCacheRoutesAndPage(t *testing.T) {
 	if c, b := do("GET", ""); c != 200 || b != "blob" {
 		t.Fatalf("get: %d %q", c, b)
 	}
-	_, page := get(t, ts, "/")
-	for _, want := range []string{"Build cache", "<td>gradle</td>", "50%"} {
+	_, page := get(t, ts, "/api/v1/ui/caches")
+	for _, want := range []string{`"Proto":"gradle"`, "50%"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -75,8 +75,8 @@ func TestBuildCacheRoutesAndPage(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatalf("no build_cache configured: %d", resp.StatusCode)
 	}
-	_, page = get(t, ts2, "/")
-	if strings.Contains(page, "Build cache") {
+	_, page = get(t, ts2, "/api/v1/ui/caches")
+	if !strings.Contains(page, `"BuildCache":null`) {
 		t.Error("the section must not show without build_cache")
 	}
 }

@@ -82,8 +82,8 @@ or build a static Linux binary:
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o silo-linux-amd64 ./cmd/silo
 ```
 
-One static binary, no daemon on an agent host: systemd timers run a scan every 15 minutes and a cleanup check every
-5 minutes. The pool server is the same binary (`silo serve`).
+One static binary, no daemon on an agent host: systemd timers run a scan every 15 minutes, a cleanup check every
+5 minutes and a pulse (running jobs and load) every minute. The pool server is the same binary (`silo serve`).
 
 ## How it works
 
@@ -93,7 +93,7 @@ flowchart LR
   B --> C["plan: rank by idle time / cost to refill,<br/>per-disk headroom"]
   C --> D["silo apply --yes<br/>(every 5 min, sandboxed)"]
   D --> E[("regenerable cache only")]
-  A -- push --> F["pool server<br/>fleet page, alerts, config"]
+  A -- push --> F["pool server<br/>web app, alerts, config"]
   F -- host config --> A
   G["CI job"] -- "silo memo / db / build cache" --> F
 ```
@@ -104,6 +104,20 @@ only the directories you marked clean, and records what it did. Hosts fetch thei
 `fleet.yaml`, but the host's own file is the allow-list: the server can narrow what may be deleted, never widen it.
 See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/architecture.md).
 
+## Why is my pipeline slow?
+
+The pool server's first page answers that for a developer: how long each pipeline waited for a runner, how long it
+ran, which jobs held the slots it waited for, and whether the server was short of CPU, memory or disk.
+
+![The pipelines page: one change opened, with the reason it took long and its jobs on a time axis](docs/images/pipelines.png)
+
+![A server: the jobs in its slots, CPU, memory, pressure and the programs behind them](docs/images/server.png)
+
+![The queue page: a square per hour, stronger the longer jobs waited](docs/images/queue.png)
+
+The Queue page shows at what hours jobs wait for each runner, and whose jobs they are. The numbers come from the runners' own journals; no
+GitLab token is needed. See [the pages](docs/concepts.md#the-pages).
+
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
@@ -112,7 +126,7 @@ See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/archite
 - [Command reference](docs/cli.md)
 - [`silo memo`](docs/memo.md), [`silo db`](docs/db.md), [build cache and Gradle](docs/build-cache.md)
 - [Deployment](docs/deployment.md), [Security](docs/security.md), [Architecture](docs/architecture.md), [FAQ](docs/faq.md)
-- Sample pages: [host](docs/samples/host.html) and [fleet](docs/samples/fleet.html), rendered from synthetic data
+- Sample report of one host (`silo report`): [host.html](docs/samples/host.html), rendered from synthetic data
 - [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md), [Security policy](SECURITY.md)
 
 ## Status

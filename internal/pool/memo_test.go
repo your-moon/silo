@@ -55,8 +55,8 @@ func TestMemoRoutesUseFleetGitlabURL(t *testing.T) {
 	if c := do("GET", ""); c != 200 {
 		t.Fatalf("read %d", c)
 	}
-	_, page := get(t, ts, "/")
-	for _, want := range []string{"Skipped steps", "grp/app", "1.0"} {
+	_, page := get(t, ts, "/api/v1/ui/jobs")
+	for _, want := range []string{`"Project":"grp/app","Hits":1`, `"Minutes":"1.0"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}

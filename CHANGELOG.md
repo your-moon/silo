@@ -8,6 +8,25 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- `silo serve --gitlab-token-file`: with a read-only GitLab token (`read_api`) the pipelines of one merge request, and
+  the one after its merge, are one line under its title, with branch, job names and the result GitLab gives. A commit
+  that ran in two pipelines at the same time is named, with the slot time the copies took.
+- An open pipeline names who started it (with a GitLab token), the pipelines that were ahead of it in line and the ones
+  that waited behind it, each with its title and how long.
+- The app has a design of its own. Pipelines says in one line whether a job would start now and lists one plain line per
+  change; the reason, who was ahead and the server's load open from there. The week of waiting is on Queue, and the last
+  hour of every runner slot on Servers.
+- Why a job waited: opening a pipeline shows the jobs that held the host's slots meanwhile, a row per slot, how many
+  got one first, and whether the host's `concurrent` or the runner's `limit` was the reason. Running pipelines are listed
+  with their time so far.
+- What every server is doing: the running jobs, CPU, memory, CPU and disk pressure and the busiest programs, for the
+  last hour, day or week, on the Servers page, on top of Pipelines, and on the time axis of every pipeline. It comes
+  from the new `silo pulse`, run every minute by `silo-pulse.timer`. **On hosts that already run Silo, run the install
+  command again** (`rollout.sh` replaces the binary only).
+- A web app on the pool server that says why CI is slow. **Pipelines** splits each pipeline into
+  waiting and running time, names the largest reason and draws its jobs on a time axis;
+  **Queue** shows at what hours jobs wait for each runner, and whose. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
+  an older agent have none. Light and dark, and usable on a phone.
 - `GET /metrics` on `silo serve`: zero-dependency Prometheus text-format (0.0.4) metrics covering hosts, scan age,
   alerts, PSI I/O pressure, disk usage/headroom/growth/days-to-full, owner budgets, remote build cache counters,
   `silo memo` hits/savings, and warm database status.
@@ -21,6 +40,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- The pool's pages are now an app that needs JavaScript. `/` is Pipelines; the list of hosts moved to `/hosts`, with
+  its filters at `/hosts?group=NAME&q=text`. `silo report` is still one file without a script.
 - `silo serve` now locks snapshot writes and compactions per host instead of behind one global mutex, and applies
   per-route read/write deadlines (60 s for API/HTML routes, 5 min for `/gradle/cache/`, `/go/cache/` and
   `/download/silo`) so large artifact transfers are not cut off at 60 s.
@@ -29,6 +50,11 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A canceled job no longer counts as failed.
+- A host whose `silo` user may not read the runner journal looked like one without jobs: with `-o json` `journalctl`
+  prints no hint. The scan now says so again.
+- Failed CI jobs were never recorded: the runner logs them as `WARNING: Job failed` (or `ERROR:`), and only lines
+  starting with `Job failed` were read. Job counts, failure counts and pipelines now include them.
 - `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still
   below its reserve, or when `--max-delete` / sandbox / re-check skips left a disk short. Such a run is now
   `below` (the warning state on the host page) and raises an `apply-below` alert (with `apply-error` for

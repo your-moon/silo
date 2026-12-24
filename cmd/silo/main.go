@@ -35,11 +35,12 @@ import (
 const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report, alerts and serve never delete anything.
 
   silo scan   [--config FILE] [--state-dir DIR] [--json] [--top N] [--keep-days 90] [--server URL --token-file FILE | --push URL --token-file FILE]
+  silo pulse  [--json] [--state-dir DIR] [--server URL --token-file FILE]     every minute: the CI jobs running now and the load of the last minute
   silo plan   [--target-used PCT] [--budgets] [--disk MOUNT] [--protect-recent 2h] [--include-unknown] [--config FILE] [--state-dir DIR]
   silo report [--out FILE.html] [--target-used PCT] [--config FILE] [--state-dir DIR]
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
   silo push   --to URL --token-file FILE [--state-dir DIR]
-  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--binary FILE] [--config FILE] [--keep-days 14]
+  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--gitlab-token-file FILE] [--binary FILE] [--config FILE] [--keep-days 14]
   silo apply  [--plan-from latest] [--target-used PCT] [--budgets] [--max-delete 50GiB] [--yes] [--server URL --token-file FILE] [--config FILE] [--state-dir DIR]
                  dry run unless --yes; empties clean: true caches and removes only regenerable Docker data; runs from silo-apply.timer
                  mode (from the config) observe: only logs "would evict"; paused: exits at once
@@ -72,6 +73,8 @@ func main() {
 	switch os.Args[1] {
 	case "scan":
 		err = cmdScan(os.Args[2:])
+	case "pulse":
+		err = cmdPulse(os.Args[2:])
 	case "plan":
 		err = cmdPlan(os.Args[2:])
 	case "report":
@@ -224,6 +227,7 @@ func cmdScan(args []string) error {
 		return err
 	}
 	collectJobs(snap, store)
+	snap.Runner = scan.ReadRunnerConfig(scan.RunnerConfigFile)
 	snap.LastApply = scan.ReadLastApply(store.Dir)
 	snap.LastCheck = scan.ReadLastCheck(store.Dir)
 	snap.Evictions = scan.ReadEvictions(store.Dir, time.Now())
@@ -233,6 +237,9 @@ func cmdScan(args []string) error {
 		ConfigNote: cres.Note, ConfigError: cres.Err, SandboxProblems: scan.ReadSandbox(store.Dir), ConfigIgnored: cres.Ignored}
 	if err := store.Save(snap); err != nil {
 		return fmt.Errorf("saving snapshot: %w", err)
+	}
+	if err := (jobs.Store{Dir: store.Dir}).Delivered(snap.Jobs); err != nil {
+		fmt.Fprintln(os.Stderr, "silo: job record:", err) // they go out again with the next snapshot, which counts none twice
 	}
 	if *keepDays > 0 {
 		for _, err := range store.Compact(time.Now(), time.Duration(*keepDays)*24*time.Hour).Failed {
@@ -261,7 +268,7 @@ func collectJobs(snap *scan.Snapshot, store state.Store) {
 		snap.JobsNote = "job record: " + err.Error()
 		return
 	}
-	snap.Jobs, snap.JobsNote = res.New, res.Note
+	snap.Jobs, snap.JobsNote = res.Pending, res.Note
 }
 
 // pushSnapshot sends the snapshots the server has not got yet, oldest first
@@ -434,6 +441,7 @@ func cmdServe(args []string) error {
 	enrollFile := fs.String("enroll-token-file", "", "file holding the enroll token that lets a host join (GET /install.sh, POST /api/v1/join)")
 	fleetFile := fs.String("fleet", "", "fleet.yaml: central config per host, reloaded when the file changes")
 	binary := fs.String("binary", "", "file served at /download/silo (default this executable, linux/amd64 servers only)")
+	gitlabToken := fs.String("gitlab-token-file", "", "file holding a GitLab token with the read_api scope: pipelines then show their merge request, branch, job names and real result (optional)")
 	keepDays := fs.Int("keep-days", 14, "snapshots kept per host (at least one always)")
 	fs.Parse(args)
 	if len(listens) == 0 || *data == "" {
@@ -462,6 +470,12 @@ func cmdServe(args []string) error {
 		if _, msg := srv.Fleet(); msg != "" {
 			return fmt.Errorf("%s", msg)
 		}
+	}
+	if *gitlabToken != "" {
+		if _, err := push.ReadToken(*gitlabToken); err != nil {
+			return err
+		}
+		srv.AskGitLab(func() (string, error) { return push.ReadToken(*gitlabToken) })
 	}
 	srv.Keep = time.Duration(*keepDays) * 24 * time.Hour
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

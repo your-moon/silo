@@ -1,7 +1,7 @@
 # Deployment
 
 Silo is one static binary and a few systemd units, installed by `deploy/install.sh`. There is no daemon on an
-agent host: a timer runs a scan every 15 minutes and a cleanup check every 5 minutes. One host runs the pool server
+agent host: timers run a scan every 15 minutes, a cleanup check every 5 minutes and a pulse every minute. One host runs the pool server
 (`silo serve`), which collects the scans, serves the dashboard and hands each host its config.
 
 Requirements: Linux, systemd, `curl` for joining, Docker (optional; without it only directory caches and disks are
@@ -71,6 +71,7 @@ server stores only a sha256 of each token (`DATA/hosts.json`); join is limited t
 | `/etc/silo/token` | this host's own token, mode 0640 root:silo |
 | `/etc/silo/{scan,apply,serve}.env` | the arguments of the units |
 | `/etc/systemd/system/silo-scan.{service,timer}` | scan every 15 minutes, as the `silo` user with the `docker` and `systemd-journal` groups and `CAP_DAC_READ_SEARCH` (runner homes are mode 0700); writes only `/var/lib/silo`; niced and idle for I/O |
+| `/etc/systemd/system/silo-pulse.{service,timer}` | the running jobs and the load, every minute, as the `silo` user with the `systemd-journal` group and no capability; writes only `/var/lib/silo` |
 | `/etc/systemd/system/silo-apply.{service,timer}` | cleanup check every 5 minutes; see below |
 | `/etc/systemd/system/silo-serve.service` | the pool server (server role only) |
 | `/var/lib/silo/` | snapshots (`local/`), pool data (`pool/`) |
@@ -95,7 +96,8 @@ deploy/rollout.sh [--dry-run] ci-1 ci-2     # the first host is the canary
 From your own machine: builds linux/amd64 with the version stamped, then per host in the order given: copy the
 binary, run it there once (`silo version` must match), install it (the old one stays as `/usr/local/bin/silo.prev`),
 restart `silo-serve` if the host runs it, run one scan, and check `/healthz` shows the host fresh. It stops at the
-first failure, leaves later hosts alone and prints the undo command. `sudo` asks for a password per host at a prompt
+first failure, leaves later hosts alone and prints the undo command. It replaces the binary only: when a release adds
+a unit (the changelog says so), run the install command on the host again. `sudo` asks for a password per host at a prompt
 (read from your terminal, sent to `sudo -S` on stdin; never an argument, never written anywhere); a host where
 `sudo -n` works is not asked. `SSH_JUMP=user@jump` (and `SSH_JUMP_HOSTS="ci-2"` to limit it) reaches hosts behind a
 jump host. Roll the server host first: it hands out the binary that new hosts download.

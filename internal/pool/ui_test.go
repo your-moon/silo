@@ -1,0 +1,177 @@
+package pool
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/your-moon/silo/internal/jobs"
+	"github.com/your-moon/silo/internal/scan"
+)
+
+// Every address of the app serves the page, so a link into it can be opened, reloaded and shared.
+func TestAppPagesAndAssets(t *testing.T) {
+	_, ts := newServer(t)
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, nil))
+	var page string
+	for path, want := range map[string]int{"/": 200, "/?open=5": 200, "/queue": 200, "/jobs": 200, "/hosts": 200, "/hosts?group=ci": 200, "/caches": 200, "/hosts/ci-1": 200, "/hosts/nope": 404, "/nope": 404, "/assets/": 404, "/assets/nope.js": 404} {
+		code, body := get(t, ts, path)
+		if code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
+		}
+		if want == 200 {
+			page = body
+		}
+	}
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "default-src 'none'") {
+		t.Errorf("policy %q", csp)
+	}
+	// The committed build must be whole: what the page names has to be there, and nothing may come from elsewhere.
+	names := regexp.MustCompile(`(?:src|href)="([^"]+)"`).FindAllStringSubmatch(page, -1)
+	if len(names) < 3 {
+		t.Fatalf("the embedded page names no script, style and icon: run `bun run build` in web/\n%s", page)
+	}
+	for _, m := range names {
+		if !strings.HasPrefix(m[1], "/assets/") {
+			t.Errorf("the page loads %s", m[1])
+			continue
+		}
+		if code, body := get(t, ts, m[1]); code != 200 || body == "" {
+			t.Errorf("%s: %d", m[1], code)
+		}
+	}
+}
+
+type pipe struct {
+	ID    int64
+	WaitS float64
+	Why   string
+	Jobs  []struct{ Q, S, E float64 }
+}
+
+// From the snapshot a runner host pushes to what a developer reads: which runner the pipeline waited for.
+func TestPipelinesAndQueueFromPushedJobs(t *testing.T) {
+	_, ts := newServer(t)
+	job := func(id, pipeline int64, project string, endMin, run, wait float64) jobs.Job {
+		return jobs.Job{ID: id, PipelineID: pipeline, ProjectID: pipeline, Project: project, Status: "success", RunnerName: "big", DurationS: run,
+			QueueKnown: true, QueueS: wait, Time: now.Add(-time.Duration(endMin * float64(time.Minute)))}
+	}
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) {
+		s.Jobs = []jobs.Job{job(1, 50, "acme/api", 10, 60, 300), job(2, 51, "acme/web", 5, 30, 0)}
+	}))
+	var pg struct {
+		Matching, Total int
+		Changes         []struct {
+			Pipelines []pipe
+		}
+	}
+	var pipes []pipe
+	ask := func(q string) {
+		t.Helper()
+		code, body := get(t, ts, "/api/v1/ui/pipelines"+q)
+		pg.Changes, pipes = nil, nil
+		if err := json.Unmarshal([]byte(body), &pg); code != 200 || err != nil {
+			t.Fatalf("%d %v", code, err)
+		}
+		for _, c := range pg.Changes {
+			pipes = append(pipes, c.Pipelines...)
+		}
+	}
+	ask("")
+	if pg.Total != 2 || pipes[0].ID != 51 {
+		t.Fatalf("newest first: %+v", pg)
+	}
+	ask("?sort=waited")
+	if p := pipes[0]; p.ID != 50 || p.WaitS != 300 || p.Why != "Waited 5m of 6m for big" || p.Jobs[0].S != 300 || p.Jobs[0].E != 360 {
+		t.Fatalf("%+v", p)
+	}
+	for _, q := range []string{"?q=API", "?q=50", "?q=%2350", "?q=1"} { // project, pipeline id, #id, job id
+		if ask(q); pg.Matching != 1 || pipes[0].ID != 50 {
+			t.Errorf("%s: %+v", q, pg)
+		}
+	}
+	if ask("?q=web&open=50"); len(pipes) != 2 || pg.Matching != 1 {
+		t.Errorf("a shared link must show the pipeline it names: %+v", pg)
+	}
+	// Pipeline 50 was queued 16 to 11 minutes ago and ran until 10 ago; 51 ran 5 minutes ago.
+	hour := func(minAgo int) string {
+		return strconv.FormatInt(now.Add(-time.Duration(minAgo)*time.Minute-time.Hour).Unix(), 10)
+	}
+	if ask("?hour=" + hour(8)); pg.Matching != 1 || pipes[0].ID != 50 {
+		t.Errorf("the hour that ended 8 minutes ago held only pipeline 50: %+v", pg)
+	}
+	if ask("?hour=" + hour(17)); pg.Matching != 0 {
+		t.Errorf("nothing was queued or running yet: %+v", pg)
+	}
+	if _, body := get(t, ts, "/api/v1/ui/queue"); !strings.Contains(body, `"Runner":"big","Host":"ci-1","Jobs":2,"Known":2`) || !strings.Contains(body, `"TotalS":300`) {
+		t.Errorf("queue: %.500s", body)
+	}
+}
+
+// With a token the two pipelines of a merge request are one line under its title, found by branch and job name.
+func TestPipelinesOfAMergeRequestAreOneChange(t *testing.T) {
+	srv, ts := newServer(t)
+	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answers := map[string]string{
+			"/api/v4/projects/7/pipelines/50":                          `{"source":"merge_request_event","ref":"refs/merge-requests/12/head","sha":"aaaaaaaa","status":"success"}`,
+			"/api/v4/projects/8/pipelines/90":                          `{"source":"merge_request_event","ref":"refs/merge-requests/3/head","sha":"bbb","status":"success","user":{"name":"Ana Example"}}`,
+			"/api/v4/projects/8/pipelines/90/jobs":                     `[{"id":9,"name":"build","commit":{"title":"wip"}}]`,
+			"/api/v4/projects/8/merge_requests/3":                      `{"iid":3,"title":"Faster search","source_branch":"search"}`,
+			"/api/v4/projects/7/pipelines/50/jobs":                     `[{"id":1,"name":"unit-tests"}]`,
+			"/api/v4/projects/7/pipelines/51":                          `{"source":"push","ref":"main","sha":"mmm","status":"success"}`,
+			"/api/v4/projects/7/pipelines/51/jobs":                     `[{"id":2,"name":"deploy"}]`,
+			"/api/v4/projects/7/merge_requests/12":                     `{"iid":12,"title":"Login error on top","source_branch":"login-error"}`,
+			"/api/v4/projects/7/repository/commits/mmm/merge_requests": `[{"iid":12,"title":"Login error on top","source_branch":"login-error"}]`,
+		}
+		if a := answers[r.URL.Path]; a != "" && r.Header.Get("PRIVATE-TOKEN") == "gl-s3cret" {
+			w.Write([]byte(a))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer gl.Close()
+	srv.FleetPath = filepath.Join(t.TempDir(), "fleet.yaml")
+	if err := os.WriteFile(srv.FleetPath, []byte("gitlab_url: "+gl.URL+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	job := func(id, pipeline int64, endMin float64) jobs.Job {
+		return jobs.Job{ID: id, PipelineID: pipeline, ProjectID: 7, Project: "acme/api", Status: "success", RunnerName: "big", DurationS: 60, QueueKnown: true, QueueS: 30,
+			Time: now.Add(-time.Duration(endMin * float64(time.Minute)))}
+	}
+	other := job(9, 90, 6) // ended as the deploy job started
+	other.ProjectID, other.Project = 8, "acme/web"
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) { s.Jobs = []jobs.Job{job(1, 50, 10), job(2, 51, 5), other} }))
+	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv.gen.Add(1)
+	for _, q := range []string{"?q=acme/api", "?q=login-error", "?q=!12", "?q=unit-tests", "?q=on+top"} {
+		_, body := get(t, ts, "/api/v1/ui/pipelines"+q)
+		if !strings.Contains(body, `"Matching":1,"Total":2,"Pipelines":3`) || !strings.Contains(body, `"Title":"Login error on top"`) || !strings.Contains(body, `"Name":"unit-tests"`) {
+			t.Errorf("%q: %.900s", q, body)
+		}
+		if strings.Contains(body, "gl-s3cret") {
+			t.Fatal("the token is on the page")
+		}
+	}
+	if _, body := get(t, ts, "/api/v1/ui/pipelines/51"); !strings.Contains(body, `"Behind":[]`) || !strings.Contains(body, `"Ahead":[{"PipelineID":90,"Project":"acme/web","Title":"Faster search","By":"Ana Example","MR":3,"Jobs":1,"S":30}]`) {
+		t.Errorf("who was ahead: %.1500s", body)
+	}
+	if _, body := get(t, ts, "/api/v1/ui/servers"); !strings.Contains(body, `"Name":"deploy"`) {
+		t.Errorf("the slots name the jobs: %.900s", body)
+	}
+}

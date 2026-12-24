@@ -129,6 +129,7 @@ type Snapshot struct {
 	Jobs          []jobs.Job     `json:"jobs,omitempty"`          // finished CI jobs the runner journal gained since the last scan (the server keeps its own record)
 	Prewarm       []PrewarmEntry `json:"prewarm,omitempty"`       // base images apply pulled (or tried to) in the last 7 days
 	DB            *DBStatus      `json:"db,omitempty"`            // this host's warm database engine (silo db serve), read from the state dir
+	Runner        *RunnerConfig  `json:"runner,omitempty"`        // how many jobs the gitlab-runner here runs at once
 	JobsNote      string         `json:"jobs_note,omitempty"`     // why the journal could not be read, e.g. not in group systemd-journal
 
 	// Set by the pool server on receipt, never by the agent (the server overwrites anything sent).

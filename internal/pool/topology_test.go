@@ -137,19 +137,19 @@ func TestConfigFetchGivesTheGuestItsBackingHostsPressureAndAge(t *testing.T) {
 
 func TestPageShowsHardwareServicesAndTheGuestTermInKeeps(t *testing.T) {
 	e, _, _ := topoEnv(t, 20*gib, time.Minute)
-	code, page, _ := e.req(t, "GET", "/", "", nil)
+	code, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
 	if code != 200 {
 		t.Fatal(code)
 	}
-	for _, want := range []string{"Shared services", "athens", "/srv/ci/data/ci-cache/athens", "12.0 GiB", "runners (ci-1, ci-2)"} {
+	for _, want := range []string{`"Services":[`, "athens", "/srv/ci/data/ci-cache/athens", "12.0 GiB", "runners (ci-1, ci-2)"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("fleet page lacks %q", want)
 		}
 	}
-	_, guest, _ := e.req(t, "GET", "/hosts/ci-2", "", nil)
-	_, backing, _ := e.req(t, "GET", "/hosts/ci-1", "", nil)
+	_, guest, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-2", "", nil)
+	_, backing, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-1", "", nil)
 	for _, want := range []string{
-		"Hardware: guest of ci-1 (disk file /srv/ci/data/ci-2.img, virtual 101.0 GiB, allocated 67.0 GiB, matched by config)",
+		`"Hardware":"guest of ci-1 (disk file /srv/ci/data/ci-2.img, virtual 101.0 GiB, allocated 67.0 GiB, matched by config)"`,
 	} {
 		if !strings.Contains(guest, want) {
 			t.Errorf("guest page lacks %q", want)
@@ -158,7 +158,7 @@ func TestPageShowsHardwareServicesAndTheGuestTermInKeeps(t *testing.T) {
 	for _, want := range []string{
 		"backs ci-2 (/srv/ci/data/ci-2.img on /srv/ci/data",
 		// guest_headroom is off by default: the disk keeps its own 5% = 11.7 GiB; the guest's 20 GiB is an alert input
-		"keeps &gt;= 11.7 GiB free",
+		"keeps \\u003e= 11.7 GiB free",
 	} {
 		if !strings.Contains(backing, want) {
 			t.Errorf("backing host page lacks %q", want)
@@ -172,7 +172,7 @@ func TestPageShowsHardwareServicesAndTheGuestTermInKeeps(t *testing.T) {
 
 func TestPageAlertsWhenTheBackingDiskIsOvercommitted(t *testing.T) {
 	e, _, _ := topoEnv(t, 60*gib, time.Minute) // growth 34 GiB (file room) + own 11.7 = 45.7 GiB > 44 free
-	if _, page, _ := e.req(t, "GET", "/hosts/ci-1", "", nil); !strings.Contains(page, "/srv/ci/data has 44.0 GiB free, below the 45.7 GiB it would need if its guests filled up") {
+	if _, page, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-1", "", nil); !strings.Contains(page, "/srv/ci/data has 44.0 GiB free, below the 45.7 GiB it would need if its guests filled up") {
 		t.Fatal("the guests' growth on top of the disk's own reserve does not fit: alert expected")
 	}
 	// the backing disk now has only 30 GiB free while the guest may still grow 34
@@ -181,7 +181,7 @@ func TestPageAlertsWhenTheBackingDiskIsOvercommitted(t *testing.T) {
 		s.Disks = []scan.Disk{{Mount: "/srv/ci/data", FS: "ext4", Size: 234 * gib, Used: 204 * gib, Free: 30 * gib}}
 		s.Hardware = &scan.Hardware{GuestDisks: []scan.GuestDisk{{Path: "/srv/ci/data/ci-2.img", Format: "raw", Virtual: 101 * gib, Allocated: 67 * gib, Mount: "/srv/ci/data"}}}
 	})
-	_, page, _ := e.req(t, "GET", "/hosts/ci-1", "", nil)
+	_, page, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-1", "", nil)
 	if !strings.Contains(page, "/srv/ci/data has 30.0 GiB free, below the 45.7 GiB it would need if its guests filled up") || !strings.Contains(page, "overcommitted") {
 		t.Fatal("no overcommit alert with the numbers")
 	}

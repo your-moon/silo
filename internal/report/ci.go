@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,22 +30,39 @@ type dupView struct {
 
 type warmView struct {
 	Project, Link string
-	Cells         []string // one per host column
+	Cells         []warmCellView // one per host column
 	Cold          string
+}
+
+// warmCellView is a project on one host: what is kept, and under it how much it ran there.
+type warmCellView struct {
+	Kept, Note string
+	Jobs       int
 }
 
 // poolView is one pool of a project's runners: a heading and one line per runner.
 type poolView struct {
 	Heading string
-	Lines   []string // "ci-1-shared (ci-1): 33 jobs, p50 6 s, p90 1 min 42 s"
+	Lines   []runnerLine
 }
+
+type runnerLine struct {
+	Runner, Host string
+	Jobs, Failed int
+	P50S, P90S   float64 // seconds, meaningful with HasDur
+	HasDur       bool
+	Left, Width  float64 // p50 and the distance to p90, percent of the page's shared log scale
+	Slow         bool
+}
+
+// slowView is one project's "slower on" note, listed at the top of the CI page.
+type slowView struct{ Project, Link, Note string }
 
 type projView struct {
 	Project, Link string
 	Jobs, Failed  int
 	Pools         []poolView
 	Evicted       []string // per host: "ci-1: its caches evicted 3 times (1.2 GiB)"
-	Note          string   // the "slower" notes, one per pool that has one
 }
 
 type runnerView struct{ Runner, Name, Host, Jobs, Last string }
@@ -65,6 +83,7 @@ type ciPage struct {
 	Warm      []warmView
 	WarmMore  string
 	Projects  []projView
+	Slow      []slowView
 	ProjMore  string
 	Runners   []runnerView
 	HostLines []hostCI
@@ -128,33 +147,27 @@ func buildCI(hd []ci.HostData, prewarmCfg map[string][]string, pools map[string]
 			break
 		}
 		v := projView{Project: r.Project, Link: projLink(gitlabURL, r.ProjectID), Jobs: r.Jobs, Failed: r.Failed}
-		var notes []string
 		for _, p := range r.Pools {
 			pv := poolView{Heading: "pool " + p.Pool}
 			if p.Pool == "" {
 				pv.Heading = "in no pool (not compared)"
 			}
 			for _, rs := range p.Runners {
-				c := fmt.Sprintf("%s (%s): %d jobs", rs.Runner, rs.Host, rs.Jobs)
-				if rs.HasDur {
-					c += fmt.Sprintf(", p50 %s, p90 %s", ci.Secs(rs.P50), ci.Secs(rs.P90))
-				}
-				if rs.Failed > 0 {
-					c += fmt.Sprintf(", %d failed", rs.Failed)
-				}
-				pv.Lines = append(pv.Lines, c)
+				l := runnerLine{Runner: rs.Runner, Host: rs.Host, Jobs: rs.Jobs, Failed: rs.Failed, HasDur: rs.HasDur,
+					Slow: p.Slow != "" && rs.Runner == p.SlowRunner && rs.Host == p.SlowHost, P50S: rs.P50, P90S: rs.P90}
+				pv.Lines = append(pv.Lines, l)
 			}
 			if p.Slow != "" {
-				notes = append(notes, p.Pool+": "+p.Slow)
+				pg.Slow = append(pg.Slow, slowView{Project: v.Project, Link: v.Link, Note: p.Slow})
 			}
 			v.Pools = append(v.Pools, pv)
 		}
 		for _, h := range r.Hosts {
 			v.Evicted = append(v.Evicted, fmt.Sprintf("%s: its caches evicted %d times (%s)", h.Host, h.Evictions, units.Human(h.EvictedBytes)))
 		}
-		v.Note = strings.Join(notes, "; ")
 		pg.Projects = append(pg.Projects, v)
 	}
+	scaleRanges(pg.Projects)
 	for _, r := range ci.Runners(hd, now, ci.Window) {
 		pg.Runners = append(pg.Runners, runnerView{Runner: r.Runner, Name: r.Name, Host: r.Host, Jobs: strconv.Itoa(r.Jobs), Last: ago(r.Last, now)})
 	}
@@ -176,8 +189,7 @@ func buildCI(hd []ci.HostData, prewarmCfg map[string][]string, pools map[string]
 				}
 			}
 			shared, sharedBytes = ci.SharedEvictions(h.Snap.Evictions, now, ci.Window)
-			line.Evictions = fmt.Sprintf("%d (%s)", total, units.Human(bytes))
-			line.Shared = fmt.Sprintf("%d (%s)", shared, units.Human(sharedBytes))
+			line.Evictions, line.Shared = countBytes(total, bytes), countBytes(shared, sharedBytes)
 			if h.Snap.JobsNote != "" {
 				line.Note, line.Bad = "job durations unavailable: "+h.Snap.JobsNote, true
 			}
@@ -192,20 +204,60 @@ func buildCI(hd []ci.HostData, prewarmCfg map[string][]string, pools map[string]
 	return pg
 }
 
-func warmCell(c ci.WarmCell, now time.Time) string {
-	if !c.Warm() && c.Jobs == 0 {
-		return "-"
-	}
-	s := fmt.Sprintf("%d jobs", c.Jobs)
-	if c.Warm() {
-		s += fmt.Sprintf(", used %s, checkout %s, cache %s", ago(c.LastUsed, now), units.Human(c.Checkout), units.Human(c.Cache))
-	} else {
-		s += ", nothing kept"
-		if c.CheckoutUnknown {
-			s += " (checkout list not measured yet)"
+// scaleRanges places every runner's p50 and p90 on one log scale from a second to the slowest p90 of the page:
+// jobs run from seconds to an hour, and on a linear scale all but the slowest project would sit at the left edge.
+func scaleRanges(ps []projView) {
+	top := 1.0
+	each := func(f func(*runnerLine)) {
+		for i := range ps {
+			for j := range ps[i].Pools {
+				for k := range ps[i].Pools[j].Lines {
+					f(&ps[i].Pools[j].Lines[k])
+				}
+			}
 		}
 	}
-	return s
+	each(func(l *runnerLine) { top = max(top, l.P90S) })
+	pos := func(s float64) float64 {
+		if top <= 1 {
+			return 0
+		}
+		return clampPct(100 * math.Log(max(s, 1)) / math.Log(top))
+	}
+	each(func(l *runnerLine) { l.Left = pos(l.P50S); l.Width = max(0, pos(l.P90S)-l.Left) })
+}
+
+func countBytes(n int, bytes int64) string {
+	if n == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d (%s)", n, units.Human(bytes))
+}
+
+func warmCell(c ci.WarmCell, now time.Time) warmCellView {
+	v := warmCellView{Jobs: c.Jobs}
+	if !c.Warm() && c.Jobs == 0 {
+		return v
+	}
+	v.Note = fmt.Sprintf("%d jobs", c.Jobs)
+	if c.Jobs == 1 {
+		v.Note = "1 job"
+	}
+	switch {
+	case c.Warm():
+		var kept []string
+		if c.Checkout > 0 {
+			kept = append(kept, "checkout "+units.Human(c.Checkout))
+		}
+		if c.Cache > 0 {
+			kept = append(kept, "cache "+units.Human(c.Cache))
+		}
+		v.Kept = strings.Join(kept, ", ")
+		v.Note += ", used " + ago(c.LastUsed, now)
+	case c.CheckoutUnknown:
+		v.Note += ", checkout list not measured yet"
+	}
+	return v
 }
 
 func ago(t, now time.Time) string {

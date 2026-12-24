@@ -203,23 +203,101 @@ The server writes `received_at` into every snapshot when it arrives and ignores 
 host with a wrong clock is not shown stale or fresh by mistake. If a live push's scan time differs from the receive
 time by more than 5 minutes, the pages flag the clock.
 
-## The fleet page
+## The pages
 
-The top page is one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
-lowest days until full, then the lowest free space against the headroom, then the name. `/hosts/<host>` is one host
-with disks, alerts, owners against budget, top items, fastest growers, orphans and the plan.
-`/?group=NAME` and `/?q=text` filter by group and host name. `/healthz` and `/api/v1/hosts` are JSON.
+The pool server serves a small web app. It is read only: nothing on it can delete.
 
-Below the table, the "CI speed" section shows job times per project and runner pool, a warmth map (where each
-project's checkouts and caches are kept; "cold on X" is flagged only when X ran the project in the window through a
-runner that would keep that kind of cache, kept none, and another host in the same pool kept some), the same cache
-on several hosts, pre-warmed base images, skipped steps and the build cache. It never calls the GitLab API.
+- **Pipelines** (`/`): whether a job would start now, what runs, and one line per change of the last 7 days: how long it
+  waited and how long it took. With `--gitlab-token-file` a change is
+  [a merge request with all its pipelines](#what-gitlab-adds); without it every pipeline is a line of its own. Open a
+  line for the reason it took as long as it did, its jobs on a time axis, and [who was in line around it](#why-a-job-waited);
+  the slots one by one, and what the CPU and memory of its servers did meanwhile, are one press further (`J` and `K` go to the next and the previous
+  one, `Esc` closes). Search by project path, pipeline or job id, and with GitLab by title, branch, job name or `!12`
+  (`/`); order by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be shared.
+- **Queue** (`/queue`): the time all jobs waited and ran in every hour of the last 7 days (press an hour to list what
+  waited or ran in it), then one dot per hour for each runner, bigger the longer jobs waited (the p90 wait: one job in
+  ten waited longer), and the projects whose jobs waited most.
+- **Job times** (`/jobs`): run times per project and runner pool, skipped steps, the build cache.
+- **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
+  pre-warmed base images, warm databases. "Cold" is flagged only when a host ran the project in the window through a
+  runner that would keep that kind of cache, kept none, and another host in the same pool kept some.
+- **Servers** (`/hosts`): each server now: the last hour of its slots, CPU, memory, [pressure](#the-load-of-a-server) over
+  the last hour, day or week, and the programs that use it. Below that the disks, one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
+  lowest days until full, then the lowest free space against the headroom, then the name. `/hosts?group=NAME&q=text`
+  filters by group and host name. `/hosts/<host>` is one host with disks, alerts, owners against budget, top items,
+  fastest growers, orphans and the plan.
 
-Job durations come from the runner's journal: each scan reads new `Job succeeded` and `Job failed` lines of
-`journalctl -u gitlab-runner` and keeps them 30 days in `jobs.json.gz` (the scan unit has the `systemd-journal`
-group for this). Runner pools are declared in `fleet.yaml` (`runner_pools`); times are compared only inside one
-pool, and a "slower on X" note needs at least 10 passing jobs on both runners and a p50 at least twice and 10
-seconds above the other's.
+The app needs JavaScript and loads nothing from other servers. `silo report` writes the same view of one host as
+a single file without any script. `/healthz`, `/metrics` and `/api/v1/hosts` are for tools; the JSON under
+`/api/v1/ui/` is made for the app and may change with any release.
+
+### Waiting and running time
+
+A pipeline's clock is split so that every second counts once: *running* while at least one of its jobs ran, *waiting*
+while none ran and at least one was queued, *nothing to run* otherwise (a manual step, a later retry, or a job on a
+runner Silo does not see). Its length is running plus waiting. Two jobs that waited side by side count once.
+
+The wait of a job is what the runner logs when it takes the job (`time_in_queue_seconds`). What the pages cannot know:
+
+- Jobs still queued are known to GitLab only. The runner says how many there were each time it takes one.
+- A host that sends no pulse (an older agent) shows a job after it ended and the host was scanned, so up to 15 minutes
+  late.
+- Jobs recorded by a Silo version that did not read the wait yet have none, and the pages say "not recorded" for them.
+  To fill in the last 7 days after an upgrade, move `/var/lib/silo/local/journal.cursor` away on the runner host: the
+  next scan reads the journal again and counts no job twice.
+- The runner logs no job name or stage, so without a GitLab token jobs are shown by id, linked to GitLab when
+  `gitlab_url` is set.
+
+### What GitLab adds
+
+A runner's log knows a job by its number. With `silo serve --gitlab-token-file` the server also asks GitLab, about each
+pipeline until it has ended, for its branch, commit, merge request, result, job names and who started it. Then:
+
+- The pipelines of a merge request are one change, and so is the pipeline that runs after its merge, found by its
+  commit. Pipelines of one commit without a merge request are one change too. Scheduled pipelines stay apart.
+- A change *waited* while at least one of its pipelines only waited, and every such second counts once.
+- The result is GitLab's: a pipeline in which only jobs with `allow_failure` failed has passed, a canceled one is not
+  failed. One whose next job no runner took yet is *in line*, and the page
+  names the tags a runner needs for it.
+- "Ran the same commit at the same time" names pipelines of one commit that overlapped and ran a job of the same name. The
+  slot time given is that of the shorter copies. A pipeline started again after the first had ended is not counted.
+
+If GitLab does not answer, the page says so and shows what the runners know.
+
+### Why a job waited
+
+A `gitlab-runner` takes a job while fewer than its `concurrent` jobs run on the host, and fewer than the runner's own
+`limit` on that runner. For a job that waited 10 seconds or more, the page lays the other jobs of the host over the
+wait, a row per slot, and says which of the two was reached and for how long. "Got a slot first" counts the jobs that
+started in the meantime; "queued after this one" are those of them that GitLab got later: on shared runners it favours
+projects with fewer running jobs. Up to 10 seconds between two jobs count as taken, because a runner asks for the next
+one only every few seconds. If a slot stood free for longer the page says so, and that the runner's log gives no
+reason; it does not guess one.
+
+`concurrent` is what the runner logs with every job. A runner's `limit` is read by the scan from
+`/etc/gitlab-runner/config.toml`.
+
+Above the slots an open pipeline names its neighbours. *Ahead of it* are the pipelines that held a slot of the host while
+one of its jobs waited, *behind it* the ones that waited while one of its jobs ran, each with how long that was; less
+than 10 seconds is left out. A job is known only once a runner took it, so more may stand behind a pipeline that still
+runs.
+
+### The load of a server
+
+Every minute `silo pulse` reads the kernel's running totals and stores the difference, so a figure is the true average
+of its minute. *CPU* is of all cores together. *Waiting for CPU* and *waiting for disk* are the kernel's pressure
+figures (`/proc/pressure`, "some"): the share of the time in which at least one task stood still for want of a core or
+of the disk. A CPU at 100% with little waiting is well used; from 40% waiting on, jobs run slower than the machine
+could run them, and the page says so. Then a second runner slot makes every job slower, and more cores help.
+
+Programs are listed by the kernel's name for them, never with their arguments. One that began and ended between two
+pulses is not seen.
+
+Job durations come from the runner's journal: each scan reads new `Job succeeded`, `Job failed` and `Added job to
+processing list` lines of `journalctl -u gitlab-runner` and keeps the jobs 30 days in `jobs.json.gz` (the scan unit
+has the `systemd-journal` group for this). Runner pools are declared in `fleet.yaml` (`runner_pools`); times are
+compared only inside one pool, and a "slower on X" note needs at least 10 passing jobs on both runners and a p50 at
+least twice and 10 seconds above the other's.
 
 ## Pre-warming base images
 

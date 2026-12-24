@@ -1,13 +1,11 @@
 package report
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/your-moon/silo/internal/ci"
-	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/scan"
 )
 
@@ -38,23 +36,13 @@ func TestDBViews(t *testing.T) {
 	}
 }
 
-func TestFleetPageShowsWarmDatabasesAndEscapes(t *testing.T) {
+func TestCachesPageShowsWarmDatabases(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	st := &scan.DBStatus{Time: now, Engine: "postgres:18", Running: true, TmpfsCap: 4 << 30, Hits: 3, Builds: 1,
-		Templates: []scan.DBTemplate{{Key: "aaaaaaaaaaaa", Project: "g/<p>", Size: 5 << 20, BuiltAt: now.Add(-time.Hour), BuildMS: 1500}},
-		Projects:  []scan.DBProject{{Project: "g/<p>", Hits: 3, Builds: 1, HitAvgMS: 20, BuildAvgMS: 1500}}}
-	h := host("db-host", 40, 0, func(s *scan.Snapshot) { s.DB = st })
-	var b bytes.Buffer
-	if err := Fleet(&b, []*insight.Host{h}, nil, now, FleetOpts{CI: []ci.HostData{{Name: "db-host", Snap: h.Snap}}}); err != nil {
-		t.Fatal(err)
-	}
-	out := b.String()
-	for _, want := range []string{"Warm databases", "aaaaaaaaaaaa", "75% of 4 leases", "g/&lt;p&gt;", "1.5s"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "g/<p>") {
-		t.Error("project name not escaped")
+		Templates: []scan.DBTemplate{{Key: "aaaaaaaaaaaa", Project: "g/p", Size: 5 << 20, BuiltAt: now.Add(-time.Hour), BuildMS: 1500}},
+		Projects:  []scan.DBProject{{Project: "g/p", Hits: 3, Builds: 1, HitAvgMS: 20, BuildAvgMS: 1500}}}
+	pg := Caches(now, FleetOpts{CI: []ci.HostData{{Name: "db-host", Snap: &scan.Snapshot{DB: st}}}})
+	if len(pg.DBs) != 1 || !strings.Contains(pg.DBs[0].Rate, "75% of 4 leases") || pg.DBs[0].Templates[0].Name != "aaaaaaaaaaaa" || pg.DBs[0].Templates[0].Build != "1.5s" {
+		t.Errorf("%+v", pg.DBs)
 	}
 }

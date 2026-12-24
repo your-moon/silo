@@ -4,7 +4,6 @@
 package pool
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -28,13 +27,13 @@ import (
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/fleet"
+	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/hosts"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/jobs"
 	"github.com/your-moon/silo/internal/memo"
 	"github.com/your-moon/silo/internal/push"
 	"github.com/your-moon/silo/internal/ratelimit"
-	"github.com/your-moon/silo/internal/report"
 	"github.com/your-moon/silo/internal/scan"
 	"github.com/your-moon/silo/internal/state"
 	"github.com/your-moon/silo/internal/topo"
@@ -72,6 +71,8 @@ type Server struct {
 	Memo            *memo.Service       // DATA/memo, job tokens verified against fleet.yaml gitlab_url
 	BuildCache      *buildcache.Service // build_cache.dir of the serve config: remote build cache (Gradle); nil = off
 
+	GitLab *gitlab.Reader // asks fleet.yaml's gitlab_url about pipelines; nil without a token
+
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]*sync.Mutex // per-host store lock (save + compact)
 	mu          sync.Mutex
@@ -97,6 +98,29 @@ func New(data, token string, cfg *config.Config) *Server {
 	s.Alerts.Routes = s.routes
 	s.Alerts.Firing = s.firing
 	return s
+}
+
+// AskGitLab makes the server read titles, branches, job names and results from GitLab. token is called before every
+// round of questions. Serve runs it.
+func (s *Server) AskGitLab(token func() (string, error)) {
+	r := gitlab.New(filepath.Join(s.Data, "gitlab.json"))
+	r.Base, r.Token, r.Now = s.gitlabURL, token, func() time.Time { return s.Now() }
+	r.Want = func() []gitlab.Ref {
+		var out []gitlab.Ref
+		for _, p := range s.allPipelines(s.current()) {
+			if p.ProjectID > 0 {
+				out = append(out, gitlab.Ref{Project: p.ProjectID, Pipeline: p.ID, End: p.End})
+			}
+		}
+		return out
+	}
+	s.GitLab = r
+}
+
+// told is what GitLab said about a pipeline, empty when it was not asked.
+func (s *Server) told(project, pipeline int64) gitlab.Info {
+	i, _ := s.GitLab.Get(project, pipeline)
+	return i
 }
 
 // gitlabURL is gitlab_url of the current fleet.yaml (empty without one).
@@ -135,6 +159,7 @@ func (s *Server) firing() []alerts.Firing {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/snapshots", s.postSnapshot)
+	mux.HandleFunc("POST /api/v1/pulse", s.postPulse)
 	mux.HandleFunc("POST /api/v1/join", s.join)
 	mux.HandleFunc("GET /api/v1/config/{host}", s.getConfig)
 	mux.HandleFunc("GET /install.sh", s.installScript)
@@ -147,8 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", s.healthz)
-	mux.HandleFunc("GET /hosts/{host}", s.hostPage)
-	mux.HandleFunc("GET /{$}", s.dashboard)
+	s.registerUI(mux)
 	return mux
 }
 
@@ -179,6 +203,9 @@ func withDeadlines(next http.Handler) http.Handler {
 func (s *Server) Serve(ctx context.Context, addrs []string) error {
 	go s.Alerts.Run(ctx, time.Minute)
 	go s.warm()
+	if s.GitLab != nil {
+		go s.GitLab.Run(ctx)
+	}
 	srv := &http.Server{
 		Handler:           withDeadlines(s.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -414,6 +441,11 @@ type fleetView struct {
 	missing []string
 	topo    topo.View
 	ci      []ci.HostData // each host's newest snapshot and recorded jobs, for the CI speed tables
+
+	pipeOnce  sync.Once
+	pipelines []ci.Pipeline // of the last ci.Window, newest first: built when first asked for
+	changes   []ci.Change   // the same, put together by merge request or commit
+	activity  []ci.ActivityHour
 }
 
 type jobsEntry struct {
@@ -483,7 +515,7 @@ func (s *Server) current() *fleetView {
 			continue
 		}
 		v.hosts = append(v.hosts, l.HostWith(s.cfgFor(n), s.Now(), PlanTarget, topo.Growths(n, links, states)))
-		v.ci = append(v.ci, ci.HostData{Name: n, Snap: l.Cur, Jobs: s.jobsOf(n)})
+		v.ci = append(v.ci, s.ciData(n, l.Cur))
 	}
 	v.topo = s.topology(in)
 	s.mu.Lock()
@@ -497,35 +529,6 @@ func (s *Server) all() (hosts []*insight.Host, missing []string) {
 	return v.hosts, v.missing
 }
 
-func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
-	v := s.current()
-	hosts, missing := v.hosts, v.missing
-	var names []string
-	for _, h := range hosts {
-		names = append(names, h.Name)
-	}
-	fl, ferr := s.Fleet()
-	o := report.FleetOpts{Refresh: true, GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta(names), FleetNotice: ferr, Topo: &v.topo,
-		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: s.Memo.Store.AllStats(), BuildCache: s.buildCacheStats(), Query: r.URL.Query().Get("q"), Group: r.URL.Query().Get("group")}
-	if fl != nil {
-		o.Pools = fl.RunnerPools()
-		o.Groups = fl.GroupNames()
-		if m := fl.Members(o.Group); m != nil {
-			o.Members = map[string]bool{}
-			for _, h := range m {
-				o.Members[h] = true
-			}
-		}
-	}
-	var buf bytes.Buffer
-	if err := report.Fleet(&buf, hosts, missing, s.Now(), o); err != nil {
-		http.Error(w, "render failed", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	buf.WriteTo(w)
-}
-
 // prewarmConfig is each host's configured pre-warm images (hosts without any are left out).
 func (s *Server) prewarmConfig(names []string) map[string][]string {
 	out := map[string][]string{}
@@ -535,19 +538,6 @@ func (s *Server) prewarmConfig(names []string) map[string][]string {
 		}
 	}
 	return out
-}
-
-func (s *Server) hostPage(w http.ResponseWriter, r *http.Request) {
-	h, err := s.host(r.PathValue("host"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	v := report.View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}
-	if err := report.HTML(w, v, h.Plan, h.Target, report.Opts{Insight: h, Links: true, GitLab: s.gitlabURL(), Refresh: true, ServerVersion: s.Version, Meta: s.meta([]string{h.Name}), Topo: s.topoPtr()}); err != nil {
-		http.Error(w, "render failed", http.StatusInternalServerError)
-	}
 }
 
 type HostSummary struct {

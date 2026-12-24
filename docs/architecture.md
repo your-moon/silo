@@ -2,7 +2,8 @@
 
 Silo is one Go module with one binary, `cmd/silo`, and a set of packages under `internal/`. The standard library
 does almost everything; the only dependencies are `github.com/charlievieth/fastwalk` (parallel directory walk) and
-`go.yaml.in/yaml/v4` (config). Docker is read through the Engine API (pinned to v1.44) on its unix socket.
+`go.yaml.in/yaml/v4` (config). The web app in `web/` is SolidJS and has no other runtime dependency; its built files are
+committed and embedded, so building Silo needs Go only. Docker is read through the Engine API (pinned to v1.44) on its unix socket.
 
 ## Data flow
 
@@ -21,13 +22,13 @@ flowchart LR
   subgraph pool["Pool server"]
     server["silo serve"] --> store[("DATA/host/snapshots<br/>memo, build cache")]
     fleet["fleet.yaml"] --> server
-    server --> pages["fleet and host pages,<br/>alerts"]
+    server --> pages["web app,<br/>alerts"]
   end
   server -->|"verify job token"| gitlab["GitLab"]
   server -->|"alert webhooks"| chat["chat"]
 ```
 
-An agent host has no daemon: systemd timers start `silo scan` and `silo apply --yes`. The optional `silo db serve`
+An agent host has no daemon: systemd timers start `silo scan`, `silo apply --yes` and, every minute, `silo pulse`. The optional `silo db serve`
 is the only long-running agent process. The pool server is `silo serve`.
 
 1. `scan` collects disks, directory caches (a parallel walk with an I/O pressure back-off and a wall-time budget),
@@ -37,7 +38,10 @@ is the only long-running agent process. The pool server is `silo serve`.
 2. `plan` ranks the candidates of a snapshot and picks what a disk below its headroom needs.
 3. `apply` re-measures the picked directories, re-checks them against what runs now, and deletes through the
    sandbox. It then sweeps databases, rebuilds the Gradle read-only cache and pre-warms images when idle.
-4. The server stores snapshots per host, computes the pages and alerts from them (`insight`, `report`, `alerts`),
+4. `pulse` reads the runner journal and the kernel's counters, and records and pushes the running jobs, the jobs that
+   ended and the load of the minute. It shares no lock with a scan, which may take minutes; jobs it found first stay
+   pending until a saved snapshot carries them.
+5. The server stores snapshots per host, computes the pages and alerts from them (`insight`, `report`, `alerts`),
    sends alert webhooks, and serves per-host config from `fleet.yaml`.
 
 ## Packages
@@ -56,13 +60,17 @@ is the only long-running agent process. The pool server is `silo serve`.
 | `internal/hosts` | the server's register of joined hosts and their hashed tokens |
 | `internal/push` | sending snapshots (with the backlog) and joining |
 | `internal/insight` | everything a host page needs from a snapshot and its history |
-| `internal/report` | the HTML pages and the text report |
+| `internal/report` | what every page shows, as plain structs: JSON for the web app, a script-free HTML file and text for `silo report` |
+| `internal/webui` | the built web app, embedded, and its content security policy |
+| `web/` | the sources of the web app (SolidJS, TypeScript, Vite) |
 | `internal/forecast` | growth rates and days until full |
 | `internal/budget` | per-owner totals against budgets |
 | `internal/alerts` | alert conditions, routing to webhooks, delivery state |
 | `internal/topo` | hosts that share hardware: guest disks, backing hosts, shared I/O pressure |
-| `internal/jobs` | reads finished jobs from the gitlab-runner journal |
-| `internal/ci` | the CI speed views: job times per pool, warmth, duplicate caches |
+| `internal/jobs` | reads finished jobs, and how long they waited, from the gitlab-runner journal |
+| `internal/load` | samples of CPU, memory and pressure from `/proc`, the programs behind them, and their day files |
+| `internal/pulse` | what a host reports every minute: running jobs and load |
+| `internal/ci` | the CI views: pipelines, why a job waited, queues, job times per pool, warmth, duplicate caches |
 | `internal/memo` | `silo memo`: key building, the client, the server store, job-token verification |
 | `internal/db` | `silo db`: the engine manager, leases, templates, spares, the lease client |
 | `internal/buildcache` | the content-addressed build cache store and the Gradle HTTP adapter |
@@ -89,5 +97,5 @@ is the only long-running agent process. The pool server is `silo serve`.
 `go test ./...` runs unit tests and tests against fake Docker and GitLab servers. Two tests guard the docs: a
 reflect walk over the config structs fails when a key is missing from [configuration.md](configuration.md), and a
 check fails when a flag defined in `cmd/silo` is missing from [cli.md](cli.md). `go test ./internal/report -run
-TestWriteSamples -update` regenerates `docs/samples/host.html` and `fleet.html` from synthetic fixtures. The Docker
+TestWriteSamples -update` regenerates `docs/samples/host.html` from synthetic fixtures. The Docker
 engine test for `silo db` runs with `SILO_DOCKER_TESTS=1` and needs Docker.

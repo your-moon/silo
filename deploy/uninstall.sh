@@ -11,7 +11,7 @@ MANIFEST=/var/lib/silo/.install-manifest
 USER_CREATED=no
 grep -qs '^user_created=yes' "$MANIFEST" && USER_CREATED=yes
 
-for u in silo-apply.timer silo-apply.service silo-scan.timer silo-scan.service silo-serve.service; do
+for u in silo-apply.timer silo-apply.service silo-pulse.timer silo-pulse.service silo-scan.timer silo-scan.service silo-serve.service; do
   systemctl disable --now "$u" 2>/dev/null || true
   rm -f "/etc/systemd/system/$u"
 done

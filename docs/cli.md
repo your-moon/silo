@@ -35,6 +35,17 @@ three digits, and says so.
 | `--keep-days N` | `90` | Delete local snapshots older than this (the newest is always kept). All are kept for 7 days, then one per hour until 14 days, then one per day. |
 | `--push URL` | none | After the scan, send the snapshot to this pool server (no central config; `--server` does both). Needs `--token-file`. |
 
+### `silo pulse`
+
+Records what a scan is too slow for, in some milliseconds: the CI jobs running now, the average CPU, memory and
+pressure since the pulse before (kept 8 days in `load/` of the state directory), and which programs used the CPU.
+`silo-pulse.timer` runs it every minute. With `--server` (or `--push`) and `--token-file` it sends them to the pool
+server; a server from before this command is left alone. Needs the `systemd-journal` group and no other privilege.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--json` | off | Print what was recorded as JSON. |
+
 ### `silo plan`
 
 Reads the latest scan and, for each disk below its headroom, picks the least valuable bytes until the disk is
@@ -107,6 +118,7 @@ See [deployment](deployment.md#the-pool-server).
 | `--data DIR` | none | Directory holding one sub-directory of snapshots per host. Required. |
 | `--enroll-token-file FILE` | none | The enroll token that lets a host join (`GET /install.sh`, `POST /api/v1/join`). |
 | `--token-file FILE` | none | The legacy shared push token, accepted for hosts that have not joined. Either this or `--enroll-token-file` is required. |
+| `--gitlab-token-file FILE` | none | A GitLab token with the `read_api` scope, sent only to `gitlab_url` of `fleet.yaml` and only over https. With it the Pipelines page puts the pipelines of a merge request together and shows its title, its branch, who started it, the job names and the result GitLab gives. Read again before every round of questions, so it can be replaced in place. |
 | `--no-legacy-token` | off | Refuse the shared token even for hosts that have not joined. |
 | `--fleet FILE` | none | `fleet.yaml`: central config per host, reloaded when the file changes. |
 | `--binary FILE` | this executable | File served at `/download/silo` (linux/amd64 servers only by default). |

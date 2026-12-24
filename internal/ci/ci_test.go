@@ -133,7 +133,7 @@ func TestProjectsPerRunnerPercentilesFailuresAndSlowNoteInsideAPool(t *testing.T
 	if b := p.Runners[1]; b.P50 != 8 || b.P90 != 10 {
 		t.Fatalf("ci-2 %+v", b)
 	}
-	if !strings.Contains(p.Slow, "slower on ci-1-shared (ci-1)") || !strings.Contains(p.Slow, "1 min 55 s") || !strings.Contains(p.Slow, "14.4x") || !strings.Contains(p.Slow, "8 s on ci-2 (ci-2)") {
+	if !strings.Contains(p.Slow, "slower on ci-1-shared (ci-1)") || !strings.Contains(p.Slow, "1m 55s") || !strings.Contains(p.Slow, "14.4x") || !strings.Contains(p.Slow, "8s on ci-2 (ci-2)") {
 		t.Errorf("slow note %q", p.Slow)
 	}
 }

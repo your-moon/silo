@@ -310,12 +310,12 @@ func TestBadFleetEditKeepsLastGoodAndShowsOnPage(t *testing.T) {
 		t.Fatalf("a bad fleet.yaml must leave the last good config served: %d\n%s", code, body)
 	}
 	e.push(t, tok, "ci-2")
-	_, page, _ := e.req(t, "GET", "/", "", nil)
+	_, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
 	if !strings.Contains(page, "fleet.yaml refused") {
 		t.Errorf("the page does not say fleet.yaml was refused:\n%.400s", page)
 	}
 	os.WriteFile(e.fleet, []byte(fleetYAML+"\n# fixed\n"), 0o644)
-	_, page, _ = e.req(t, "GET", "/", "", nil)
+	_, page, _ = e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
 	if strings.Contains(page, "fleet.yaml refused") {
 		t.Error("the notice stays after the file is fixed")
 	}
@@ -327,7 +327,7 @@ func TestPageMarksLegacyAndNewHosts(t *testing.T) {
 	os.WriteFile(e.fleet, []byte(fleetYAML), 0o644)
 	e.push(t, tok, "ci-2")
 	e.push(t, "s3cret", "old-host")
-	code, page, _ := e.req(t, "GET", "/", "", nil)
+	code, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
 	if code != 200 {
 		t.Fatal(code)
 	}
@@ -336,8 +336,8 @@ func TestPageMarksLegacyAndNewHosts(t *testing.T) {
 			t.Errorf("fleet page lacks %q", want)
 		}
 	}
-	_, hp, _ := e.req(t, "GET", "/hosts/ci-2", "", nil)
-	_, old, _ := e.req(t, "GET", "/hosts/old-host", "", nil)
+	_, hp, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-2", "", nil)
+	_, old, _ := e.req(t, "GET", "/api/v1/ui/hosts/old-host", "", nil)
 	if !strings.Contains(hp, "host token") || !strings.Contains(old, "new host: observe mode until listed in fleet.yaml") || !strings.Contains(old, "legacy token") {
 		t.Errorf("host pages lack their token and new-host notes:\n%.300s\n%.300s", hp, old)
 	}
@@ -363,14 +363,14 @@ func TestPageShowsDriftPerHost(t *testing.T) {
 	if code, _, _ := e.req(t, "POST", "/api/v1/snapshots", "Bearer "+tok, body); code != 201 {
 		t.Fatal(code)
 	}
-	_, page, _ := e.req(t, "GET", "/", "", nil)
-	for _, want := range []string{"v-old", "(drift)", "config from last-good", "mode observe"} {
+	_, page, _ := e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
+	for _, want := range []string{"v-old", `"Drift":true`, "config from last-good", "mode observe"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("fleet page lacks %q", want)
 		}
 	}
-	_, page, _ = e.req(t, "GET", "/hosts/ci-2", "", nil)
-	for _, want := range []string{"v-old", "abcdef012345", "last-good", "observe", "differs from the server&#39;s v-server", "not in the sandbox: re-run install.sh", "server unreachable"} {
+	_, page, _ = e.req(t, "GET", "/api/v1/ui/hosts/ci-2", "", nil)
+	for _, want := range []string{"v-old", "abcdef012345", "last-good", "observe", "differs from the server's v-server", "not in the sandbox: re-run install.sh", "server unreachable"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("host page lacks %q", want)
 		}
@@ -380,9 +380,9 @@ func TestPageShowsDriftPerHost(t *testing.T) {
 		s.Agent = &scan.Agent{Version: "v-server", ConfigSource: "server", Mode: "auto"}
 	})
 	e.req(t, "POST", "/api/v1/snapshots", "Bearer "+tok, body)
-	_, page, _ = e.req(t, "GET", "/", "", nil)
-	_, hp, _ := e.req(t, "GET", "/hosts/ci-2", "", nil)
-	if strings.Contains(hp, "differs from the server") || strings.Contains(page, "(drift)") {
+	_, page, _ = e.req(t, "GET", "/api/v1/ui/hosts", "", nil)
+	_, hp, _ := e.req(t, "GET", "/api/v1/ui/hosts/ci-2", "", nil)
+	if strings.Contains(hp, "differs from the server") || strings.Contains(page, `"Drift":true`) {
 		t.Error("a host on the server's version is flagged")
 	}
 }

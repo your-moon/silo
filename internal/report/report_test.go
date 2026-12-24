@@ -127,11 +127,11 @@ func TestHostPageSectionsLinksAndEscaping(t *testing.T) {
 	forecastPts := map[string][]forecast.Point{"/": {{T: now.Add(-3 * time.Hour), V: 80e9}, {T: now.Add(-2 * time.Hour), V: 85e9}, {T: now.Add(-1 * time.Hour), V: 88e9}, {T: now, V: 91e9}}}
 	h := insight.Compute(cur, nil, nil, forecastPts, nil, cfg, now, 80)
 	var b bytes.Buffer
-	if err := HTML(&b, View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}, h.Plan, h.Target, Opts{Insight: h, Links: true, GitLab: "https://gitlab.example.com", Refresh: true}); err != nil {
+	if err := HTML(&b, View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}, h.Plan, h.Target, Opts{Insight: h, GitLab: "https://gitlab.example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{`content="60"`, "Owners against budget", "over by", "days until full", "https://gitlab.example.com/projects/101", "ci-&lt;1&gt;", "All hosts", "Alerts", "prefers-color-scheme:dark"} {
+	for _, want := range []string{"Owners against budget", "over by", "Days until full", "https://gitlab.example.com/projects/101", "ci-&lt;1&gt;", "Alerts", "prefers-color-scheme:dark"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -223,7 +223,7 @@ func TestHTMLShowsHeadroomBurstEvictionsAndBucketPicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := b.String()
-	for _, want := range []string{"keeps &gt;= 10.0 GiB free (largest burst 6.0 GiB)", "evicted last 7 days: 4.0 GiB (&gt;=30d 3.0 GiB, &gt;=7d 1.0 GiB)", "Cleanup plan"} {
+	for _, want := range []string{"keeps &gt;= 10.0 GiB free (largest burst 6.0 GiB)", "<dt>Evicted, 7 d</dt><dd>4.0 GiB (&gt;=30d 3.0 GiB, &gt;=7d 1.0 GiB)", "Cleanup plan"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
@@ -285,27 +285,36 @@ func ciFixture() (sb, t1 ci.HostData) {
 	return sb, t1
 }
 
-func TestFleetPageCISectionShowsProjectsWarmthDuplicatesAndPrewarm(t *testing.T) {
+func TestJobTimesAndCachesShowProjectsWarmthDuplicatesAndPrewarm(t *testing.T) {
 	sb, t1 := ciFixture()
-	var b bytes.Buffer
 	opts := FleetOpts{GitLab: "https://gitlab.example.com/", CI: []ci.HostData{sb, t1}, Pools: map[string][]string{"shell": {"runner-ci-1", "runner-ci-2"}}, Prewarm: map[string][]string{"ci-1": {"docker.io/library/golang:1.24"}, "ci-2": {"node:22"}}}
-	if err := Fleet(&b, nil, nil, now, opts); err != nil {
-		t.Fatal(err)
+	jt := JobTimes(now, opts)
+	if len(jt.Projects) != 1 || len(jt.Projects[0].Pools) != 2 || !strings.HasSuffix(jt.Projects[0].Link, "/projects/7") {
+		t.Fatalf("%+v", jt.Projects)
 	}
-	out := b.String()
-	for _, want := range []string{"CI speed", "Job times per project, by runner pool", "acme/android-app",
-		"pool shell", "runner-ci-1 (ci-1): 10 jobs, p50 1 min 55 s, p90 2 min 0 s", "runner-ci-2 (ci-2): 10 jobs, p50 8 s, p90 9 s",
-		"slower on runner-ci-1 (ci-1): p50 1 min 55 s is 14.4x the p50 8 s on runner-ci-2 (ci-2)",
-		"in no pool (not compared)", "ci-1-docker (ci-1): 1 jobs, p50 6 min 40 s",
-		"cold on ci-2 (checkout)", "checkout 2.0 GiB", "The same cache on several hosts", "go-build/build", "28.0 GiB",
-		"ci-2 sees the same bytes through a shared mount", "Runner tokens", "r-ci-1",
-		"pulled in 41 s", "pull failed: pull access denied", "projects/7"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing %q", want)
-		}
+	shell, none := jt.Projects[0].Pools[0], jt.Projects[0].Pools[1]
+	if shell.Heading != "pool shell" || none.Heading != "in no pool (not compared)" {
+		t.Errorf("%q, %q", shell.Heading, none.Heading)
 	}
-	if strings.Contains(out, "56.0 GiB") {
-		t.Error("the shared Go cache was counted on both hosts")
+	slow, fast, docker := shell.Lines[0], shell.Lines[1], none.Lines[0]
+	if slow.Runner != "runner-ci-1" || slow.P50S != 115 || slow.P90S != 120 || !slow.Slow || fast.P50S != 8 || fast.Slow || docker.P50S != 400 || docker.Slow {
+		t.Errorf("%+v\n%+v\n%+v", slow, fast, docker)
+	}
+	if !(0 < fast.Left && fast.Left < slow.Left && slow.Left < docker.Left && docker.Left+docker.Width == 100) {
+		t.Errorf("one log scale, up to the slowest p90: %.1f %.1f %.1f+%.1f", fast.Left, slow.Left, docker.Left, docker.Width)
+	}
+	if len(jt.Slow) != 1 || jt.Slow[0].Note != "slower on runner-ci-1 (ci-1): p50 1m 55s is 14.4x the p50 8s on runner-ci-2 (ci-2)" {
+		t.Errorf("%+v", jt.Slow)
+	}
+	c := Caches(now, opts)
+	if len(c.Warm) != 1 || c.Warm[0].Cold != "cold on ci-2 (checkout)" || c.Warm[0].Cells[0].Kept != "checkout 2.0 GiB" || c.Warm[0].Cells[1].Kept != "" {
+		t.Errorf("%+v", c.Warm)
+	}
+	if len(c.Dups) != 1 || c.Dups[0].Identity != "go-build/build" || c.Dups[0].Total != "28.0 GiB" || !strings.Contains(c.Dups[0].Shared, "ci-2 sees the same bytes") {
+		t.Errorf("the shared Go cache must be counted once: %+v", c.Dups)
+	}
+	if len(c.Prewarm) != 2 || c.Prewarm[0].State != "pulled in 41 s" || !c.Prewarm[1].Bad || c.Prewarm[1].State != "pull failed: pull access denied" {
+		t.Errorf("%+v", c.Prewarm)
 	}
 }
 
@@ -324,7 +333,7 @@ func TestProjectLinksNeedAGitLabURL(t *testing.T) {
 	cur.Items = append(cur.Items, scan.Item{ID: "volume:r", Name: "runner-t-project-101-concurrent-0-cache-ab", Kind: scan.KindVolume, Owner: "project-101", Size: 3e9, Mount: "/", Ref: "r", Labels: "project.id=101", LastUsed: now.Add(-48 * time.Hour)})
 	h := insight.Compute(cur, nil, nil, nil, nil, config.Default(), now, 80)
 	var b bytes.Buffer
-	if err := HTML(&b, View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}, h.Plan, h.Target, Opts{Insight: h, Links: true}); err != nil {
+	if err := HTML(&b, View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}, h.Plan, h.Target, Opts{Insight: h}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(b.String(), "/projects/") {

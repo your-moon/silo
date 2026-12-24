@@ -2,7 +2,6 @@ package report
 
 import (
 	"fmt"
-	"html/template"
 	"io"
 	"sort"
 	"strings"
@@ -21,6 +20,8 @@ type row struct {
 	Bytes                                               int64
 	Delta                                               int64
 	Link                                                string
+	SizeNote, AgeNote                                   string  // the remark that came with the size or the age
+	Share                                               float64 // percent of the largest item of its table
 }
 
 type diskView struct {
@@ -28,14 +29,18 @@ type diskView struct {
 	Pct                         float64
 	Delta                       string
 	Rate24h, Rate7d, DaysFull   string
-	Keeps, Evicted              string // "keeps >= 10.0 GiB free (largest burst 2.0 GiB)", "evicted last 7 days: ..."
+	Keeps, Evicted              string // "keeps >= 10.0 GiB free (largest burst 2.0 GiB)", "4.0 GiB (>=7d 4.0 GiB)" or "none"
 	Below                       bool
+	Meter                       meter
+	Chart                       *chart
 	Top                         []row
 }
 
 type ownerRow struct {
 	Owner, Link, Total, Max, Over, Rate string
 	Flag                                bool
+	HasMax                              bool
+	Share                               float64 // percent of the budget, at most 100
 }
 
 type budgetPlanView struct {
@@ -54,8 +59,6 @@ type planView struct {
 	Protected            int
 	ProtectedSize        string
 }
-
-type alertView struct{ Level, Message string }
 
 type hostPage struct {
 	Host, When, Age string
@@ -105,13 +108,8 @@ func (h hostPage) Cleanup() string {
 	return h.CleanupWhen + " ago, " + h.CleanupSummary
 }
 
-type page struct {
-	Host    string
-	Refresh bool
-	Hosts   []hostPage
-	Single  bool
-	Back    bool // link back to the fleet page
-}
+// HostPage is one host: its disks, cleanup, owners and what grows.
+type HostPage struct{ hostPage }
 
 type serviceView struct {
 	Name, Kind, Host, Where, Size, Rate, UsedBy string
@@ -121,9 +119,7 @@ type serviceView struct {
 // the plain v1 report.
 type Opts struct {
 	Insight *insight.Host
-	Links   bool   // show the link back to the fleet page (the pool server sets it)
 	GitLab  string // gitlab_url: link GitLab project ids to its web UI; empty = no project links
-	Refresh bool   // meta refresh every 60 s
 
 	ServerVersion string              // the pool server's build: a host on another version is flagged
 	Meta          map[string]HostMeta // by host name, what only the server knows about each host
@@ -178,6 +174,8 @@ func toRow(v View, it scan.Item, now time.Time, base string) row {
 	r := row{Name: it.Name, Kind: kindLabel(it), Owner: it.Owner, Size: sizeText(it, now), Age: ageOf(it, now),
 		Prev: FmtChange(g.VsPrev), Week: FmtChange(g.Vs7d), Bytes: it.Size, Delta: d.Delta}
 	r.Link = projectLink(base, it)
+	r.Size, r.SizeNote = splitNote(r.Size)
+	r.Age, r.AgeNote = splitNote(r.Age)
 	return r
 }
 
@@ -186,7 +184,7 @@ func pickRow(v View, c plan.Candidate, now time.Time, base string) row {
 	r := toRow(v, c.Item, now, base)
 	r.Cost, r.Why = c.Cost, c.Why
 	if c.Cutoff > 0 {
-		r.Name, r.Size = c.Title(), units.Human(c.Reclaim)
+		r.Name, r.Size, r.SizeNote = c.Title(), units.Human(c.Reclaim), ""
 	}
 	return r
 }
@@ -311,7 +309,7 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 			hp.Notes = append(hp.Notes, "this host's clock is "+skewText(in.Skew)+" off the server's: its scan times are wrong, the server's receive time is used for staleness")
 		}
 		for _, a := range in.Alerts {
-			hp.Alerts = append(hp.Alerts, alertView{a.Level, a.Message})
+			hp.Alerts = append(hp.Alerts, newAlert("", a))
 			if a.Key == in.Name+"/stale" {
 				hp.Stale = true
 			}
@@ -323,15 +321,22 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 			continue
 		}
 		dv := diskView{Mount: d.Mount, FS: d.FS, Used: units.Human(d.Used), Size: units.Human(d.Size), Free: units.Human(d.Free), Pct: d.UsedPct()}
+		var keep int64
+		hasKeep := false
 		for _, dp := range p.Disks {
 			if dp.Disk.Mount == d.Mount && dp.Headroom != nil {
 				dv.Keeps, dv.Below = KeepsText(*dp.Headroom), d.Free < dp.Headroom.Keep
+				keep, hasKeep = dp.Headroom.Keep, true
 			}
 		}
+		dv.Meter = newMeter(d.Used, d.Free, keep, hasKeep)
+		if in != nil {
+			dv.Chart = newChart(in.DiskPts[d.Mount], d.Used, d.Free, keep, hasKeep)
+		}
 		if total, by := scan.EvictedByMount(v.Snap.Evictions, d.Mount); total > 0 {
-			dv.Evicted = "evicted last 7 days: " + units.Human(total) + " (" + BucketsText(by) + ")"
+			dv.Evicted = units.Human(total) + " (" + BucketsText(by) + ")"
 		} else if len(v.Snap.Evictions) > 0 || dv.Keeps != "" {
-			dv.Evicted = "evicted last 7 days: none"
+			dv.Evicted = "none"
 		}
 		if x, ok := state.DiskDelta(d, v.Prev); ok {
 			dv.Delta = units.Signed(x) + " since previous scan"
@@ -352,7 +357,11 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 			if i >= 15 {
 				break
 			}
-			dv.Top = append(dv.Top, toRow(v, it, now, o.GitLab))
+			r := toRow(v, it, now, o.GitLab)
+			if items[0].Size > 0 { // largest first
+				r.Share = clampPct(100 * float64(it.Size) / float64(items[0].Size))
+			}
+			dv.Top = append(dv.Top, r)
 		}
 		hp.Disks = append(hp.Disks, dv)
 	}
@@ -364,7 +373,10 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 		for _, ow := range shown {
 			r := ownerRow{Owner: ow.Owner, Total: units.Human(ow.Total), Max: "-", Over: "", Rate: perDay(ow.Rate7d, ow.HasRate), Flag: ow.Over > 0 && ow.Enforced}
 			if ow.HasMax {
-				r.Max = units.Human(ow.Max)
+				r.Max, r.HasMax = units.Human(ow.Max), true
+				if ow.Max > 0 {
+					r.Share = clampPct(100 * float64(ow.Total) / float64(ow.Max))
+				}
 				if !ow.Enforced {
 					r.Max += " (not enforced)"
 				}
@@ -373,7 +385,7 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 			case ow.Over > 0 && ow.Enforced:
 				r.Over = "over by " + units.Human(ow.Over)
 			case ow.Over > 0:
-				r.Over = "above budget by " + units.Human(ow.Over) + ", budget (not enforced)"
+				r.Over = "above budget by " + units.Human(ow.Over)
 			}
 			if o.GitLab != "" {
 				for _, it := range v.Snap.Items {
@@ -431,10 +443,14 @@ func buildHost(v View, p plan.Plan, target float64, o Opts, now time.Time) hostP
 	return hp
 }
 
-// HTML writes the one-host report.
+// Host builds the page of one host.
+func Host(v View, p plan.Plan, target float64, o Opts) HostPage {
+	return HostPage{buildHost(v, p, target, o, v.Snap.Time)}
+}
+
+// HTML writes the one-host report: the page of that host as one file with no script, to keep or to send.
 func HTML(w io.Writer, v View, p plan.Plan, target float64, o Opts) error {
-	hp := buildHost(v, p, target, o, v.Snap.Time)
-	return tpl.Execute(w, page{Host: v.Snap.Host, Refresh: o.Refresh, Hosts: []hostPage{hp}, Single: true, Back: o.Links})
+	return ui.ExecuteTemplate(w, "host", Host(v, p, target, o))
 }
 
 func head(r []row, n int) []row {
@@ -443,75 +459,3 @@ func head(r []row, n int) []row {
 	}
 	return r
 }
-
-var tpl = template.Must(template.New("r").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-{{if .Refresh}}<meta http-equiv="refresh" content="60">{{end}}
-<title>Disk report: {{.Host}}</title>
-<style>
-:root{--bg:#fff;--fg:#1b1b1b;--mut:#666;--line:#ddd;--warn:#b00020;--bar:#2f6fed;--lnk:#1a55c8}
-@media (prefers-color-scheme:dark){:root{--bg:#161616;--fg:#e6e6e6;--mut:#9a9a9a;--line:#333;--warn:#ff6b6b;--bar:#6c9bff;--lnk:#8ab4ff}}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;max-width:1040px;margin:2rem auto;padding:0 1rem}
-a{color:var(--lnk)}
-h1{font-size:1.4rem}h2{font-size:1.2rem;margin-top:3rem;border-bottom:2px solid var(--line);padding-bottom:.2rem}h3{font-size:1.05rem;margin-top:1.8rem;border-bottom:1px solid var(--line);padding-bottom:.2rem}
-table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:.25rem .6rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
-td.n,th.n{text-align:right;white-space:nowrap}.mut{color:var(--mut)}.warn{color:var(--warn)}
-.bar{height:.6rem;background:var(--line);width:100%;max-width:420px}.bar i{display:block;height:100%;background:var(--bar)}.bar i.hot{background:var(--warn)}
-pre{overflow-x:auto;border:1px solid var(--line);padding:.6rem;font-size:.85rem}
-</style></head><body>
-<h1>Disk report: {{.Host}}</h1>
-{{if .Back}}<p><a href="/">All hosts</a></p>{{end}}
-{{range .Hosts}}
-<h2 id="{{.Anchor}}">{{if $.Single}}Scan{{else}}{{.Host}}{{end}} <span class="mut">{{.When}}{{if .HasInsight}}, {{.Age}} ago{{end}}</span></h2>
-<p class="mut">This page deletes nothing; cleanup runs on the host. {{if .NoHistory}} Only one scan so far, so growth columns are empty.{{end}}</p>
-{{if .Hardware}}<p>Hardware: {{.Hardware}}</p>{{end}}
-{{if or .HasAgent .Auth}}<p class="mut">Agent: {{if .HasAgent}}silo {{if .Version}}{{.Version}}{{else}}unknown version{{end}}, config {{.ConfigSrc}} {{.ConfigSHA}}, mode {{.Mode}}{{end}}{{if .Auth}}{{if .HasAgent}}, {{end}}{{.Auth}}{{end}}.</p>{{end}}
-{{if .Partial}}<p class="warn">Partial snapshot: a collector failed or could not read everything, so sizes are lower bounds.</p>{{end}}
-{{range .Warns}}<p class="warn">warning: {{.}}</p>{{end}}
-{{range .Notes}}<p class="warn">{{.}}</p>{{end}}
-{{if .Alerts}}<h3>Alerts</h3><table>{{range .Alerts}}<tr><td class="warn">{{.Level}}</td><td>{{.Message}}</td></tr>{{end}}</table>{{else if .HasInsight}}<p class="mut">No alerts.</p>{{end}}
-
-<h3>Cleanup</h3>
-{{if .HasCheck}}<p{{if .CheckBad}} class="warn"{{end}}>{{.CheckText}}.</p>{{end}}
-{{if .HasCleanup}}<p{{if .CleanupFailed}} class="warn"{{end}}>Last eviction {{.CleanupWhen}} ago: {{.CleanupSummary}}.</p>
-{{if .CleanupActions}}<ul>{{range .CleanupActions}}<li>{{.}}</li>{{end}}</ul>{{end}}{{else}}<p class="mut">No eviction has run on this host yet{{if not .HasCheck}} (and no check has been recorded: the cleanup timer may not have run since this version was installed){{end}}.</p>{{end}}
-
-<h3>Disks</h3>
-{{range .Disks}}<p><b>{{.Mount}}</b> <span class="mut">({{.FS}})</span> {{.Used}} of {{.Size}} used, {{.Free}} free, {{printf "%.0f" .Pct}}% {{if .Delta}}<span class="mut">, {{.Delta}}</span>{{end}}
-{{if .Keeps}}<br><span{{if .Below}} class="warn"{{end}}>{{.Free}} free; {{.Keeps}}{{if .Below}}: below it, cleanup is running{{end}}</span>{{end}}{{if .Evicted}}<br><span class="mut">{{.Evicted}}</span>{{end}}
-{{if .Rate7d}}<br><span class="mut">growth {{.Rate24h}} over 24 h, {{.Rate7d}} over 7 d; days until full at the 7 d rate: {{.DaysFull}}</span>{{end}}</p>
-<div class="bar"><i class="{{if ge .Pct 90.0}}hot{{end}}" style="width:{{printf "%.0f" .Pct}}%"></i></div>
-<table><tr><th>Top items</th><th>Kind</th><th>Owner</th><th class="n">Size</th><th>Last used</th></tr>
-{{range .Top}}<tr><td>{{.Name}}</td><td>{{.Kind}}</td><td{{if eq .Owner "unknown"}} class="warn"{{end}}>{{if .Link}}<a href="{{.Link}}">{{.Owner}}</a>{{else}}{{.Owner}}{{end}}</td><td class="n">{{.Size}}</td><td>{{.Age}}</td></tr>{{end}}</table>
-{{end}}
-
-{{if .Owners}}<h3>Owners against budget</h3>
-<table><tr><th>Owner</th><th class="n">Total</th><th class="n">Budget</th><th class="n">Growth, 7 d</th><th></th></tr>
-{{range .Owners}}<tr><td>{{if .Link}}<a href="{{.Link}}">{{.Owner}}</a>{{else}}{{.Owner}}{{end}}</td><td class="n">{{.Total}}</td><td class="n">{{.Max}}</td><td class="n">{{.Rate}}</td><td{{if .Flag}} class="warn"{{end}}>{{.Over}}</td></tr>{{end}}</table>{{if .OwnersMore}}<p class="mut">{{.OwnersMore}}</p>{{end}}{{end}}
-
-<h3>Fastest growers</h3>
-{{if .Growers}}<table><tr><th>Item</th><th>Owner</th><th class="n">Size</th><th class="n">vs previous</th><th class="n">vs 7 days</th></tr>
-{{range .Growers}}<tr><td>{{.Name}}</td><td>{{.Owner}}</td><td class="n">{{.Size}}</td><td class="n">{{.Prev}}</td><td class="n">{{.Week}}</td></tr>{{end}}</table>
-{{else}}<p class="mut">No growth to show yet: run the scan again later and the growers appear here.</p>{{end}}
-
-<h3>Orphans</h3>
-<p class="mut">Dangling volumes, untagged images and build cache nothing reused.</p>
-<table><tr><th>Item</th><th>Kind</th><th>Owner</th><th class="n">Size</th><th>Age</th></tr>
-{{range .Orphans}}<tr><td>{{.Name}}</td><td>{{.Kind}}</td><td>{{.Owner}}</td><td class="n">{{.Size}}</td><td>{{.Age}}</td></tr>{{end}}</table>
-
-<h3>Cleanup plan</h3>
-{{range .Plans}}<p><b>{{.Mount}}</b>: {{printf "%.0f" .Pct}}% used{{if .Keeps}}, {{.Keeps}}{{end}}</p>
-{{if not .Over}}<p class="mut">Above its headroom, nothing to do.</p>{{else}}
-<p>Free {{.Need}} to get back above the headroom. Proposed: {{.Reclaim}}, projected {{printf "%.0f" .Projected}}% used. {{if not .Reachable}}<span class="warn">Target not reachable without touching protected items: {{.Gap}} short.</span>{{end}}
-<span class="mut">{{.Protected}} items ({{.ProtectedSize}}) are protected: keep rules, in use, or recent.</span></p>
-<table><tr><th class="n">Reclaim</th><th>Item</th><th>Owner</th><th>Why this one</th><th>Cost to the next build</th></tr>
-{{range .Picked}}<tr><td class="n">{{.Size}}</td><td>would evict {{.Name}}</td><td>{{.Owner}}</td><td>{{.Why}}</td><td>{{.Cost}}</td></tr>{{end}}</table>
-<p class="mut">The cleanup does this by itself (every 5 minutes, only while the disk is below its reserve). On the host: <code>silo apply</code> shows it as a dry run, <code>sudo silo apply --yes</code> does it.</p>{{end}}{{end}}
-{{range .BudgetPlans}}<p><b>{{.Owner}}</b> holds {{.Total}} against a budget of {{.Max}}: free {{.Need}}; proposed {{.Reclaim}} of its own least recently used items.
-{{if not .Reachable}}<span class="warn">Not reachable without touching protected items: {{.Gap}} short.</span>{{end}}</p>
-<table><tr><th class="n">Reclaim</th><th>Item</th><th>Why this one</th><th>Cost to the next build</th></tr>
-{{range .Picked}}<tr><td class="n">{{.Size}}</td><td>would evict {{.Name}}</td><td>{{.Why}}</td><td>{{.Cost}}</td></tr>{{end}}</table>
-<p class="mut">On the host: <code>silo apply --budgets</code> shows it as a dry run, <code>sudo silo apply --budgets --yes</code> does it.</p>{{end}}
-{{end}}
-</body></html>
-`))

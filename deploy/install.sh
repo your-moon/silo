@@ -94,7 +94,7 @@ VERSION=$("$BIN" version) || die "$BIN does not run on this host"
 echo "silo $VERSION"
 
 # Units: from the checkout, or from the server. Fetched now so a failed download leaves the host as it was.
-UNITS="silo-scan.service silo-scan.timer silo-apply.service silo-apply.timer"
+UNITS="silo-scan.service silo-scan.timer silo-pulse.service silo-pulse.timer silo-apply.service silo-apply.timer"
 if [ "$ROLE" = server ]; then UNITS="$UNITS silo-serve.service"; fi
 for u in $UNITS; do
   if [ "$LOCAL" = yes ]; then cp "$HERE/$u" "$TMP/$u"
@@ -223,7 +223,7 @@ fi
 ROOTS=$(/usr/local/bin/silo apply --print-roots --config /etc/silo/silo.yaml --state-dir /var/lib/silo/local $(sed -n 's/^SILO_APPLY_ARGS=//p' /etc/silo/apply.env))
 { echo "[Service]"; for r in $ROOTS; do echo "ReadWritePaths=-$r"; done; } > /etc/systemd/system/silo-apply.service.d/roots.conf
 systemctl daemon-reload
-systemctl enable --now silo-scan.timer silo-apply.timer
+systemctl enable --now silo-scan.timer silo-pulse.timer silo-apply.timer
 echo "installed role=$ROLE, silo $VERSION. First scan within 15 min, or: systemctl start silo-scan.service"
 echo "cleanup check every 5 min; pause it with: systemctl disable --now silo-apply.timer (or mode: paused in fleet.yaml)"
 if [ "$ROLE" = server ]; then

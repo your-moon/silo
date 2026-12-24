@@ -78,7 +78,7 @@ for the page until GitLab says the token belongs to the claimed project; a false
 (`memo_project_claim_mismatch`, no token) and nothing else.
 
 Records are `DATA/memo/<project-hash>/<key>.json` (name, project, host, job id, duration, time; never a token,
-never an env value), kept 14 days, at most 50,000 per project (the oldest go), pruned on write. The fleet page has a
+never an env value), kept 14 days, at most 50,000 per project (the oldest go), pruned on write. The "Job times" page has a
 "Skipped steps" section per project: hits, misses, minutes saved and the last hit.
 
 ## Adopting it

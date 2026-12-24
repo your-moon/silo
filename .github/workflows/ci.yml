@@ -31,6 +31,24 @@ jobs:
       - name: shellcheck
         run: shellcheck deploy/*.sh
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.2.20
+      - name: install, test, build
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run test
+          bun run build
+      - name: the committed build matches the sources
+        run: |
+          git add -A internal/webui/dist
+          git diff --cached --exit-code --stat -- internal/webui/dist
+
   test-macos:
     runs-on: macos-latest
     steps:

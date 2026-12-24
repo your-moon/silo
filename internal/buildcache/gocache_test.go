@@ -141,6 +141,41 @@ func TestGoCacheHTTPAuthIsolationAndFailOpen(t *testing.T) {
 	}
 }
 
+// getThenPut asks for an action, waits for the answer, then puts it and closes, as the go command
+// does. Requests run at the same time, so a put sent without waiting can be stored before the get
+// looks. It returns every response, the handshake first.
+func getThenPut(opts GoCacheProgOpts, aid, oid, payload []byte) ([]progResponse, error) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := RunGoCacheProg(context.Background(), opts, inR, outW)
+		inR.Close()
+		outW.Close()
+		done <- err
+	}()
+	enc, dec := json.NewEncoder(inW), json.NewDecoder(outR)
+	var resps []progResponse
+	for {
+		var r progResponse
+		if dec.Decode(&r) != nil {
+			return resps, <-done
+		}
+		resps = append(resps, r)
+		// Written from goroutines: the pipes hold nothing, so the answers must be read meanwhile.
+		switch {
+		case r.KnownCommands != nil:
+			go func() { _ = enc.Encode(progRequest{ID: 1, Command: "get", ActionID: aid}) }()
+		case r.ID == 1:
+			go func() {
+				_ = enc.Encode(progRequest{ID: 2, Command: "put", ActionID: aid, OutputID: oid, BodySize: int64(len(payload))})
+				_ = enc.Encode(payload)
+				_ = enc.Encode(progRequest{ID: 3, Command: "close"})
+			}()
+		}
+	}
+}
+
 func TestGoCacheProgRoundTripAcrossTwoHosts(t *testing.T) {
 	ts, svc := newCacheServer(t, map[string]fakeJob{"tA": {ID: 10}}, 10<<20)
 
@@ -149,21 +184,10 @@ func TestGoCacheProgRoundTripAcrossTwoHosts(t *testing.T) {
 	payload := []byte("hello compiled package bytes")
 
 	// Host 1: get (miss), put (uploads to server), close (drains upload).
-	var in1 bytes.Buffer
-	enc1 := json.NewEncoder(&in1)
-	_ = enc1.Encode(progRequest{ID: 1, Command: "get", ActionID: aid[:]})
-	_ = enc1.Encode(progRequest{ID: 2, Command: "put", ActionID: aid[:], OutputID: oid[:], BodySize: int64(len(payload))})
-	_ = enc1.Encode(payload)
-	_ = enc1.Encode(progRequest{ID: 3, Command: "close"})
-
-	var out1 bytes.Buffer
-	dir1 := t.TempDir()
-	if err := RunGoCacheProg(context.Background(), GoCacheProgOpts{
-		Dir: dir1, Server: ts.URL, Token: "tA",
-	}, &in1, &out1); err != nil {
+	resps1, err := getThenPut(GoCacheProgOpts{Dir: t.TempDir(), Server: ts.URL, Token: "tA"}, aid[:], oid[:], payload)
+	if err != nil {
 		t.Fatalf("host1 RunGoCacheProg: %v", err)
 	}
-	resps1 := decodeResponses(t, &out1)
 	if len(resps1) != 4 || len(resps1[0].KnownCommands) != 3 {
 		t.Fatalf("host1 responses: %+v", resps1)
 	}
@@ -222,20 +246,15 @@ func TestGoCacheProgFailsOpenWhenServerDown(t *testing.T) {
 	oid := sha256.Sum256([]byte("output-down"))
 	payload := []byte("local-still-works")
 
-	var in bytes.Buffer
-	enc := json.NewEncoder(&in)
-	_ = enc.Encode(progRequest{ID: 1, Command: "get", ActionID: aid[:]})
-	_ = enc.Encode(progRequest{ID: 2, Command: "put", ActionID: aid[:], OutputID: oid[:], BodySize: int64(len(payload))})
-	_ = enc.Encode(payload)
-	_ = enc.Encode(progRequest{ID: 3, Command: "close"})
-
-	var out bytes.Buffer
-	if err := RunGoCacheProg(context.Background(), GoCacheProgOpts{
+	resps, err := getThenPut(GoCacheProgOpts{
 		Dir: t.TempDir(), Server: dead.URL, Token: "tA", DrainWait: 2 * time.Second,
-	}, &in, &out); err != nil {
+	}, aid[:], oid[:], payload)
+	if err != nil {
 		t.Fatalf("must fail open when server is down: %v", err)
 	}
-	resps := decodeResponses(t, &out)
+	if len(resps) != 4 {
+		t.Fatalf("responses when server down: %+v", resps)
+	}
 	byID := map[int64]progResponse{}
 	for _, r := range resps[1:] {
 		byID[r.ID] = r

@@ -39,9 +39,10 @@ type Host struct {
 	Alerts  []alerts.Alert
 	Plan    plan.Plan
 	Target  float64
-	Age     time.Duration // since the server received the newest snapshot (its own scan time for a local store)
-	Skew    time.Duration // host clock minus server clock when it arrived; zero when unknown
-	Skipped int           // unreadable snapshot files
+	Age     time.Duration               // since the server received the newest snapshot (its own scan time for a local store)
+	Skew    time.Duration               // host clock minus server clock when it arrived; zero when unknown
+	Skipped int                         // unreadable snapshot files
+	DiskPts map[string][]forecast.Point // used bytes per mount over the history window, oldest first
 }
 
 // Loaded is what one pass over a store keeps: the newest snapshot, its two
@@ -134,7 +135,7 @@ func Compute(cur, prev, week *scan.Snapshot, diskPts, ownerPts map[string][]fore
 
 // ComputeWith is Compute with the growth of the guests each disk backs.
 func ComputeWith(cur, prev, week *scan.Snapshot, diskPts, ownerPts map[string][]forecast.Point, cfg *config.Config, now time.Time, target float64, growth map[string]topo.GrowthInfo) *Host {
-	h := &Host{Name: cur.Host, Snap: cur, Prev: prev, Week: week, Target: target, Age: now.Sub(cur.SeenAt()), Skew: cur.ClockSkew()}
+	h := &Host{Name: cur.Host, Snap: cur, Prev: prev, Week: week, Target: target, Age: now.Sub(cur.SeenAt()), Skew: cur.ClockSkew(), DiskPts: diskPts}
 	fc := map[string]forecast.Result{}
 	for _, d := range cur.Disks {
 		f := forecast.Forecast(diskPts[d.Mount], d.Free, cur.Time)

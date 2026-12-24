@@ -1,0 +1,3 @@
+{{define "meter"}}<span class="meter" role="img" aria-label="{{.Label}}"{{if .Below}} data-below{{end}}><i style="width:{{pct .Used}}%"></i>{{if .Keep}}<b style="width:{{pct .Keep}}%"></b>{{end}}</span>{{end}}
+
+{{define "alerts"}}<ul class="list">{{range .}}<li><span class="badge" data-tone="{{.Tone}}">{{.Level}}</span><span>{{if .Host}}<a href="/hosts/{{.Host}}">{{.Host}}</a> {{end}}{{.Message}}</span></li>{{end}}</ul>{{end}}
