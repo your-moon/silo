@@ -38,6 +38,7 @@ type Fleet struct {
 	routes   []alerts.Route
 	pools    map[string][]string
 	gitlab   string
+	ui       []string
 }
 
 type file struct {
@@ -48,10 +49,12 @@ type file struct {
 	// speed section compares job times only inside one pool.
 	RunnerPools map[string][]string `yaml:"runner_pools"`
 	// GitlabURL is the GitLab that job tokens are verified against (`silo memo`). Empty: memo lookups miss.
-	GitlabURL string                    `yaml:"gitlab_url"`
-	Defaults  map[string]any            `yaml:"defaults"`
-	Groups    yaml.Node                 `yaml:"groups"`
-	Hosts     map[string]map[string]any `yaml:"hosts"`
+	GitlabURL string `yaml:"gitlab_url"`
+	// UIProjects are the groups and projects the web app may name; empty: all.
+	UIProjects []string                  `yaml:"ui_projects"`
+	Defaults   map[string]any            `yaml:"defaults"`
+	Groups     yaml.Node                 `yaml:"groups"`
+	Hosts      map[string]map[string]any `yaml:"hosts"`
 }
 
 // Resolved is one host's merged config.
@@ -71,9 +74,12 @@ func Parse(b []byte) (*Fleet, error) {
 	if err := yaml.Unmarshal(b, &f); err != nil {
 		return nil, err
 	}
-	fl := &Fleet{defaults: f.Defaults, hosts: f.Hosts, routes: f.Alerts.Routes, pools: f.RunnerPools, gitlab: strings.TrimRight(f.GitlabURL, "/")}
+	fl := &Fleet{defaults: f.Defaults, hosts: f.Hosts, routes: f.Alerts.Routes, pools: f.RunnerPools, gitlab: strings.TrimRight(f.GitlabURL, "/"), ui: f.UIProjects}
 	if g := fl.gitlab; g != "" && !strings.HasPrefix(g, "https://") && !strings.HasPrefix(g, "http://") {
 		return nil, fmt.Errorf("gitlab_url: want an http(s) URL, got %q", f.GitlabURL)
+	}
+	if err := validateUIProjects(fl.ui); err != nil {
+		return nil, err
 	}
 	if err := validatePools(fl.pools); err != nil {
 		return nil, err

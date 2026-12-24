@@ -5,7 +5,7 @@ import { ago, dayName, dur, hourName, num, plural, split, time, when } from "../
 import { pct, SHORT } from "../load";
 import { param, setParams } from "../router";
 import { axis } from "../timeline";
-import type { Change, Job, Pipeline, PipelineDetail, PipelinesPage, Ran, ServersPage } from "../types";
+import type { Change, Job, Pipeline, PipelineDetail, PipelinesPage, Ran, ServersPage, WaitingPage } from "../types";
 import { Icon, Lag, Page, State } from "../ui";
 import { Status } from "./Status";
 import { InLine } from "./InLine";
@@ -28,6 +28,7 @@ export default function Pipelines() {
   createEffect(on([() => param("q"), () => param("sort"), () => param("hour")], () => setAsked(url()), { defer: true }));
   const data = live<PipelinesPage>(asked, "Key");
   const servers = live<ServersPage>(() => "/api/v1/ui/servers", "Host");
+  const waiting = live<WaitingPage>(() => "/api/v1/ui/waiting", "Key");
 
   let input!: HTMLInputElement;
   let timer = 0;
@@ -99,7 +100,7 @@ export default function Pipelines() {
       <Show when={data.v!.Total} fallback={<p class="empty">No pipeline yet. They appear once a host with a gitlab-runner journal has been scanned.</p>}>
         <div class="split" data-open={opened() ? "" : undefined}>
           <div class="list-side">
-            <Status of={servers.v?.Servers ?? []} tick={servers.since()} />
+            <Status of={servers.v?.Servers ?? []} tick={servers.since()} waiting={waiting.v} since={waiting.since()} />
             <Show when={data.v!.GitLab.Error}><p class="note">Titles, branches and results may be out of date: {data.v!.GitLab.Error}.</p></Show>
             <form class="tools" onSubmit={(e) => (e.preventDefault(), setParams({ q: text().trim(), open: "" }))}>
               <Show when={param("hour")}>

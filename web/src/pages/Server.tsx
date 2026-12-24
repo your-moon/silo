@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { ago, dur, num, plural, size, split, time, when } from "../format";
+import { ago, dur, num, plural, size, split, time, when, jobRef } from "../format";
 import { FULL, pct, room, SHORT, trouble } from "../load";
 import { trace } from "../timeline";
 import type { Point, Server } from "../types";
@@ -130,7 +130,7 @@ export function ServerCard(props: { s: Server; from: number; to: number; hours: 
         <div class="live-plot solo-plot" onPointerLeave={() => setOver(undefined)}>
           <Tracks s={s()} now={props.to + props.tick} size={s().Slots > 4 ? "mid" : undefined} over={over()} point={setOver} />
           <Clock now={props.to + props.tick} />
-          <p class="readout"><Show when={over()} fallback="Slots in the last hour.">{(o) => <><b>{split(o().j.Project)[0]} {o().j.Name}</b> #{o().j.ID}, {o().j.Running ? "running for" : o().j.Failed ? "failed after" : o().j.Canceled ? "canceled after" : "ran"} {dur((o().j.Running ? props.to + props.tick : o().j.To) - o().j.From)}<Show when={o().j.WaitS >= 1}>, <span class="hot">waited {dur(o().j.WaitS)}</span></Show></>}</Show></p>
+          <p class="readout"><Show when={over()} fallback="Slots in the last hour.">{(o) => <><b>{split(o().j.Project)[0]} {o().j.Name}</b> {jobRef(o().j.ID)}, {o().j.Running ? "running for" : o().j.Failed ? "failed after" : o().j.Canceled ? "canceled after" : "ran"} {dur((o().j.Running ? props.to + props.tick : o().j.To) - o().j.From)}<Show when={o().j.WaitS >= 1}>, <span class="hot">waited {dur(o().j.WaitS)}</span></Show></>}</Show></p>
         </div>
       </Show>
       <Show when={s().Pulse}>

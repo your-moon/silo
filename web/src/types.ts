@@ -3,7 +3,7 @@ type List<T> = T[] | null;
 
 export type Fresh = { ReadS: number; Late: List<{ Host: string; S: number }> };
 export type Tone = "ok" | "warning" | "danger";
-export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string };
+export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string; Limited: boolean };
 
 export type Seg = { Kind: "run" | "wait" | "idle"; S: number };
 export type Job = {
@@ -126,3 +126,11 @@ export type Server = {
   Disks: List<{ Mount: string; Used: number; Size: number; Free: number; Pct: number }>; Points: List<Point>; Since: string | null; Notes: List<string>;
 };
 export type ServersPage = { Servers: Server[]; Hours: number; From: string; To: string };
+/** The jobs of one pipeline that wait for the same reason. */
+export type WaitingGroup = {
+  Key: string; Project: string; PipelineID: number; Title: string; MR: number; By: string; Link: string; Known: boolean; Stuck: boolean;
+  Tags: List<string>; Jobs: string[]; SinceS: number; Hosts: List<string>; Free: boolean; Ahead: number;
+};
+export type WaitingPage = {
+  Known: boolean; On: boolean; Error: string; AskedS: number; Waiting: number; Stuck: number; Partial: boolean; Capped: boolean; Limited: boolean; Others: number; Groups: WaitingGroup[];
+};

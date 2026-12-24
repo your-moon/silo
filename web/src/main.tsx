@@ -49,7 +49,7 @@ function App() {
           <Match when={host()} keyed>{(name) => <Host name={name} />}</Match>
         </Switch>
       </main>
-      <Show when={nav.v?.Version}><footer>silo {nav.v!.Version}</footer></Show>
+      <Show when={nav.v?.Version}><footer>silo {nav.v!.Version}<Show when={nav.v!.Limited}>. Only this team's projects are named; server totals still count every job.</Show></footer></Show>
     </>
   );
 }

@@ -207,7 +207,7 @@ time by more than 5 minutes, the pages flag the clock.
 
 The pool server serves a small web app. It is read only: nothing on it can delete.
 
-- **Pipelines** (`/`): whether a job would start now, what runs, and one line per change of the last 7 days: how long it
+- **Pipelines** (`/`): whether a job would start now, what runs, [which jobs wait](#which-jobs-wait), and one line per change of the last 7 days: how long it
   waited and how long it took. With `--gitlab-token-file` a change is
   [a merge request with all its pipelines](#what-gitlab-adds); without it every pipeline is a line of its own. Open a
   line for the reason it took as long as it did, its jobs on a time axis, and [who was in line around it](#why-a-job-waited);
@@ -239,7 +239,8 @@ runner Silo does not see). Its length is running plus waiting. Two jobs that wai
 
 The wait of a job is what the runner logs when it takes the job (`time_in_queue_seconds`). What the pages cannot know:
 
-- Jobs still queued are known to GitLab only. The runner says how many there were each time it takes one.
+- Jobs still queued are known to GitLab only. The runner says how many there were each time it takes one;
+  [which they are](#which-jobs-wait) needs a GitLab token.
 - A host that sends no pulse (an older agent) shows a job after it ended and the host was scanned, so up to 15 minutes
   late.
 - Jobs recorded by a Silo version that did not read the wait yet have none, and the pages say "not recorded" for them.
@@ -263,6 +264,31 @@ pipeline until it has ended, for its branch, commit, merge request, result, job 
   slot time given is that of the shorter copies. A pipeline started again after the first had ended is not counted.
 
 If GitLab does not answer, the page says so and shows what the runners know.
+
+### Which jobs wait
+
+With a GitLab token the first page lists the jobs no runner has taken yet, a row per pipeline, under the running slots:
+the merge request or branch, the project, who started it, the job names, how long they have waited, and what for.
+The headline counts those jobs.
+
+- **Jobs that will never start** come first: GitLab marks a job *stuck* when no runner that is online takes its tags.
+  They are counted apart ("24 jobs waiting, 3 will never start").
+- **The others wait for a free slot** on the servers that have run a job with the same tags (first those that ran such
+  a job of the same project). GitLab does not tell a `read_api` token a runner's tags, so a server that has not yet run
+  such a job is not named.
+- "Queued before it" counts older waiting jobs that can go to one of the same servers. GitLab does not promise that
+  order: a shared runner shares its slots between projects.
+
+GitLab names the `pending` jobs of one project per request, so the server asks project by project, four at a time.
+Every 25 seconds it lists the projects with activity in the last 48 hours (the 100 most recent ones) and asks about 30
+of them: first every one where a job waits or a pipeline is still going, then the others in turns, so that all are
+asked within about two minutes (longer when many are busy). The first round after a start asks all of them. At most
+200 jobs are read per project.
+
+The list puts together the last answer of every project, so a job in a quiet project may take those two minutes to
+show. A project that cannot be asked keeps its answer for five minutes. "GitLab asked" is the age of the oldest answer
+on the list. The answers are not written to disk. If GitLab has answered nothing for two minutes, or there is no token,
+the page keeps the runners' count and says that the names are unknown, with GitLab's own words when it refused.
 
 ### Why a job waited
 

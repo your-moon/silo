@@ -32,6 +32,7 @@ func (s *Server) registerUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ui/pipelines/{id}", s.uiPipeline)
 	mux.HandleFunc("GET /api/v1/ui/servers", s.uiServers)
 	mux.HandleFunc("GET /api/v1/ui/queue", s.uiQueue)
+	mux.HandleFunc("GET /api/v1/ui/waiting", s.uiWaiting)
 	mux.HandleFunc("GET /api/v1/ui/jobs", s.uiJobs)
 	mux.HandleFunc("GET /api/v1/ui/hosts", s.uiHosts)
 	mux.HandleFunc("GET /api/v1/ui/hosts/{host}", s.uiHost)
@@ -71,10 +72,34 @@ func (s *Server) fleetOpts(v *fleetView) report.FleetOpts {
 
 func (s *Server) uiNav(w http.ResponseWriter, r *http.Request) {
 	hosts, _ := s.all()
+	o := s.own(s.current())
 	writeUI(w, struct {
 		Hosts   []report.NavHost
 		Version string
-	}{report.NavHosts(hosts), s.Version})
+		Limited bool // ui_projects hides other teams' projects
+	}{report.NavHosts(ownHosts(o, hosts)), s.Version, o != nil})
+}
+
+// ownOpts is fleetOpts with what ui_projects hides taken out.
+func (s *Server) ownOpts(v *fleetView, o *report.Own) report.FleetOpts {
+	opts := s.fleetOpts(v)
+	if o == nil {
+		return opts
+	}
+	opts.CI, opts.Memo, opts.FleetNotice = o.Only(v.ci), o.Memo(opts.Memo), o.Text(opts.FleetNotice)
+	for i, f := range opts.Failures {
+		opts.Failures[i].Key, opts.Failures[i].Error = o.Text(f.Key), o.Text(f.Error)
+	}
+	for h, images := range opts.Prewarm {
+		var mine []string
+		for _, image := range images {
+			if o.Text(image) == image {
+				mine = append(mine, image)
+			}
+		}
+		opts.Prewarm[h] = mine
+	}
+	return opts
 }
 
 // allPipelines are the pipelines of the window, newest first, worked out once per view.
@@ -95,9 +120,10 @@ func (s *Server) allPipelines(v *fleetView) []ci.Pipeline {
 func (s *Server) uiPipeline(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	v := s.current()
-	for _, p := range s.allPipelines(v) {
+	o := s.own(v)
+	for _, p := range s.shown(v, o) {
 		if p.ID == id {
-			writeUI(w, report.PipelineDetail(p, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.samples, s.told))
+			writeUI(w, report.PipelineDetail(p, o.Anon(v.ci), s.lives(v), s.Now(), s.gitlabURL(), s.samples, s.told))
 			return
 		}
 	}
@@ -108,7 +134,14 @@ func (s *Server) uiPipeline(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiServers(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
 	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
-	writeUI(w, report.Servers(v.ci, s.lives(v), s.Now(), s.gitlabURL(), r.URL.Query().Get("host"), hours, s.samples, s.told))
+	o := s.own(v)
+	pg := report.Servers(o.Anon(v.ci), s.lives(v), s.Now(), s.gitlabURL(), r.URL.Query().Get("host"), hours, s.samples, s.told)
+	for i := range pg.Servers {
+		for k, n := range pg.Servers[i].Notes {
+			pg.Servers[i].Notes[k] = o.Text(n)
+		}
+	}
+	writeUI(w, pg)
 }
 
 func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
@@ -116,29 +149,53 @@ func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	open, _ := strconv.ParseInt(q.Get("open"), 10, 64)
 	hour, _ := strconv.ParseInt(q.Get("hour"), 10, 64)
-	s.allPipelines(v)
-	pg := report.PipelinesView(v.changes, v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open, Hour: hour})
-	pg.Hours = v.activity
+	o := s.own(v)
+	shown := s.shown(v, o)
+	changes, activity := v.changes, v.activity
+	if o != nil {
+		changes, activity = ci.Changes(shown), ci.Activity(o.Only(v.ci), s.Now())
+	}
+	pg := report.PipelinesView(changes, v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open, Hour: hour})
+	pg.Hours = activity
 	pg.GitLab.On = s.GitLab != nil
 	pg.GitLab.Error, pg.GitLab.Left = s.GitLab.State()
+	pg.GitLab.Error = o.Text(pg.GitLab.Error)
 	writeUI(w, pg)
 }
 
 func (s *Server) uiQueue(w http.ResponseWriter, r *http.Request) {
-	writeUI(w, report.QueueView(s.current().ci, s.Now()))
+	v := s.current()
+	writeUI(w, report.QueueView(s.own(v).Only(v.ci), s.Now()))
+}
+
+// uiWaiting is which jobs no runner has taken yet, as GitLab said a moment ago.
+func (s *Server) uiWaiting(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
+	o := s.own(v)
+	listed := map[int64]bool{}
+	for _, p := range s.shown(v, o) {
+		listed[p.ID] = true
+	}
+	q, asked := s.GitLab.Waiting()
+	writeUI(w, report.Waiting(q, o.Text(asked), s.GitLab != nil, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.told, func(id int64) bool { return listed[id] }, o))
 }
 
 func (s *Server) uiJobs(w http.ResponseWriter, r *http.Request) {
-	writeUI(w, report.JobTimes(s.Now(), s.fleetOpts(s.current())))
+	v := s.current()
+	writeUI(w, report.JobTimes(s.Now(), s.ownOpts(v, s.own(v))))
 }
 
 func (s *Server) uiHosts(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	writeUI(w, report.Fleet(v.hosts, v.missing, s.Now(), s.fleetOpts(v)))
+	o := s.own(v)
+	opts := s.ownOpts(v, o)
+	opts.CI, opts.Memo = o.Anon(v.ci), s.Memo.Store.AllStats() // the pool's totals stay whole
+	writeUI(w, report.Fleet(ownHosts(o, v.hosts), v.missing, s.Now(), opts))
 }
 
 func (s *Server) uiCaches(w http.ResponseWriter, r *http.Request) {
-	writeUI(w, report.Caches(s.Now(), s.fleetOpts(s.current())))
+	v := s.current()
+	writeUI(w, report.Caches(s.Now(), s.ownOpts(v, s.own(v))))
 }
 
 func (s *Server) uiHost(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +204,7 @@ func (s *Server) uiHost(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	h = s.own(s.current()).Host(h)
 	writeUI(w, report.Host(report.View{Snap: h.Snap, Prev: h.Prev, Week: h.Week}, h.Plan, h.Target,
 		report.Opts{Insight: h, GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta([]string{h.Name}), Topo: s.topoPtr()}))
 }
