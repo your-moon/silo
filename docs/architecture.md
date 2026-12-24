@@ -28,7 +28,7 @@ flowchart LR
   server -->|"alert webhooks"| chat["chat"]
 ```
 
-An agent host has no daemon: systemd timers start `silo scan` and `silo apply --yes`. The optional `silo db serve`
+An agent host has no daemon: systemd timers start `silo scan`, `silo apply --yes` and, every minute, `silo pulse`. The optional `silo db serve`
 is the only long-running agent process. The pool server is `silo serve`.
 
 1. `scan` collects disks, directory caches (a parallel walk with an I/O pressure back-off and a wall-time budget),
@@ -38,7 +38,10 @@ is the only long-running agent process. The pool server is `silo serve`.
 2. `plan` ranks the candidates of a snapshot and picks what a disk below its headroom needs.
 3. `apply` re-measures the picked directories, re-checks them against what runs now, and deletes through the
    sandbox. It then sweeps databases, rebuilds the Gradle read-only cache and pre-warms images when idle.
-4. The server stores snapshots per host, computes the pages and alerts from them (`insight`, `report`, `alerts`),
+4. `pulse` reads the runner journal and the kernel's counters, and records and pushes the running jobs, the jobs that
+   ended and the load of the minute. It shares no lock with a scan, which may take minutes; jobs it found first stay
+   pending until a saved snapshot carries them.
+5. The server stores snapshots per host, computes the pages and alerts from them (`insight`, `report`, `alerts`),
    sends alert webhooks, and serves per-host config from `fleet.yaml`.
 
 ## Packages
@@ -65,7 +68,9 @@ is the only long-running agent process. The pool server is `silo serve`.
 | `internal/alerts` | alert conditions, routing to webhooks, delivery state |
 | `internal/topo` | hosts that share hardware: guest disks, backing hosts, shared I/O pressure |
 | `internal/jobs` | reads finished jobs, and how long they waited, from the gitlab-runner journal |
-| `internal/ci` | the CI views: pipelines, queues, job times per pool, warmth, duplicate caches |
+| `internal/load` | samples of CPU, memory and pressure from `/proc`, the programs behind them, and their day files |
+| `internal/pulse` | what a host reports every minute: running jobs and load |
+| `internal/ci` | the CI views: pipelines, why a job waited, queues, job times per pool, warmth, duplicate caches |
 | `internal/memo` | `silo memo`: key building, the client, the server store, job-token verification |
 | `internal/db` | `silo db`: the engine manager, leases, templates, spares, the lease client |
 | `internal/buildcache` | the content-addressed build cache store and the Gradle HTTP adapter |

@@ -66,6 +66,27 @@ func Endpoint(raw string) (string, error) {
 	return u.String(), nil
 }
 
+// SendPulse posts what a host reports every minute, once: the next pulse repeats what this one could not deliver.
+func (c *Client) SendPulse(ctx context.Context, m any) error {
+	endpoint, err := Endpoint(c.URL)
+	if err != nil {
+		return err
+	}
+	endpoint, ok := strings.CutSuffix(endpoint, "/snapshots")
+	if !ok {
+		return fmt.Errorf("bad URL %q: want http://host:port", c.URL)
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	err = c.once(ctx, endpoint+"/pulse", body)
+	if p, ok := err.(permanent); ok {
+		return p.error
+	}
+	return err
+}
+
 type permanent struct{ error }
 
 func (c *Client) once(ctx context.Context, endpoint string, body []byte) error {
@@ -94,7 +115,7 @@ func (c *Client) once(ctx context.Context, endpoint string, body []byte) error {
 	case resp.StatusCode/100 == 2:
 		return nil
 	case resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests:
-		return permanent{&Refused{resp.StatusCode, fmt.Sprintf("server refused the snapshot: %s: %s", resp.Status, strings.TrimSpace(string(msg)))}}
+		return permanent{&Refused{resp.StatusCode, fmt.Sprintf("server refused it: %s: %s", resp.Status, strings.TrimSpace(string(msg)))}}
 	}
 	return fmt.Errorf("server answered %s", resp.Status)
 }

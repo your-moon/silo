@@ -41,6 +41,7 @@ type Pipeline struct {
 	Project    string
 	ProjectID  int64
 	Failed     bool // a job failed (the runner does not know allow_failure)
+	Running    bool // a job is running now, so End is now
 	Start, End time.Time
 	RunS       float64 // time with a job running
 	WaitS      float64 // time with jobs only queued: what a free runner would have saved
@@ -64,24 +65,33 @@ func Pipelines(hs []HostData, now time.Time, window time.Duration) []Pipeline {
 		id      int64
 	}
 	by := map[key]*Pipeline{}
+	of := func(project, id int64, path string) *Pipeline {
+		p := by[key{project, id}]
+		if p == nil {
+			p = &Pipeline{ID: id, ProjectID: project, Project: projKey(project, path), WaitKnown: true}
+			by[key{project, id}] = p
+		}
+		return p
+	}
 	for _, h := range hs {
 		for _, j := range h.Jobs {
 			if j.PipelineID <= 0 || now.Sub(j.Time) > window || j.Time.After(now.Add(time.Minute)) {
 				continue
 			}
-			k := key{j.ProjectID, j.PipelineID}
-			p := by[k]
-			if p == nil {
-				p = &Pipeline{ID: j.PipelineID, ProjectID: j.ProjectID, WaitKnown: true}
-				by[k] = p
-			}
-			if p.Project == "" {
-				p.Project = projKey(j.ProjectID, j.Project)
-			}
+			p := of(j.ProjectID, j.PipelineID, j.Project)
 			p.Failed = p.Failed || !j.OK()
 			p.WaitKnown = p.WaitKnown && j.QueueKnown
 			p.Jobs = append(p.Jobs, PipelineJob{ID: j.ID, Host: h.Name, Runner: runnerLabel(j), Status: j.Status, FailureReason: j.FailureReason,
 				Queued: j.Queued(), Start: j.Start(), End: j.Time, WaitS: j.QueueS, RunS: j.DurationS, WaitKnown: j.QueueKnown, QueueSize: j.QueueSize})
+		}
+		for _, t := range h.running() {
+			if t.PipelineID <= 0 || t.Time.After(now) {
+				continue
+			}
+			p := of(t.ProjectID, t.PipelineID, t.Project)
+			p.Running = true
+			p.Jobs = append(p.Jobs, PipelineJob{ID: t.ID, Host: h.Name, Runner: runnerLabel(asJob(t)), Status: StatusRunning,
+				Queued: t.Time.Add(-time.Duration(t.QueueS * float64(time.Second))), Start: t.Time, End: now, WaitS: t.QueueS, RunS: now.Sub(t.Time).Seconds(), WaitKnown: true, QueueSize: t.QueueSize})
 		}
 	}
 	out := make([]Pipeline, 0, len(by))
@@ -220,13 +230,21 @@ func Activity(hs []HostData, now time.Time) []ActivityHour {
 			from = end
 		}
 	}
+	started := func(t time.Time) {
+		if d := t.Sub(hour0); d >= 0 && d < WeekHours*time.Hour {
+			out[d/time.Hour].Jobs++
+		}
+	}
 	for _, h := range hs {
 		for _, j := range h.Jobs {
 			book(j.Queued(), j.Start(), func(a *ActivityHour, s float64) { a.WaitS += s })
 			book(j.Start(), j.Time, func(a *ActivityHour, s float64) { a.RunS += s })
-			if d := j.Start().Sub(hour0); d >= 0 && d < WeekHours*time.Hour {
-				out[d/time.Hour].Jobs++
-			}
+			started(j.Start())
+		}
+		for _, t := range h.running() {
+			book(t.Time.Add(-time.Duration(t.QueueS*float64(time.Second))), t.Time, func(a *ActivityHour, s float64) { a.WaitS += s })
+			book(t.Time, now, func(a *ActivityHour, s float64) { a.RunS += s })
+			started(t.Time)
 		}
 	}
 	return out
@@ -244,6 +262,7 @@ type RunnerQueue struct {
 	Jobs, Known  int     // jobs it finished, and those whose wait is known
 	P50S, P90S   float64 // wait
 	TotalS       float64
+	Slots, Limit int         // jobs its host, and it alone, run at once (0: not known, no limit)
 	Peak         int         // most jobs it was seen running at the same time
 	Hours        []QueueHour // oldest first, WeekHours of them, the last one is running
 }
@@ -275,6 +294,7 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 	rs, ps := map[rkey]*racc{}, map[string]*pacc{}
 	hour0 := Hour0(now)
 	for _, h := range hs {
+		slots := h.SlotsOf()
 		for _, j := range h.Jobs {
 			if now.Sub(j.Time) > window {
 				continue
@@ -282,7 +302,10 @@ func Queue(hs []HostData, now time.Time, window time.Duration) ([]RunnerQueue, [
 			rk := rkey{runnerLabel(j), h.Name}
 			r := rs[rk]
 			if r == nil {
-				r = &racc{q: RunnerQueue{Runner: rk.runner, Host: rk.host}}
+				r = &racc{q: RunnerQueue{Runner: rk.runner, Host: rk.host, Slots: slots}}
+				if h.Snap != nil {
+					r.q.Limit = h.Snap.Runner.LimitOf(rk.runner)
+				}
 				rs[rk] = r
 			}
 			pk := projKey(j.ProjectID, j.Project)

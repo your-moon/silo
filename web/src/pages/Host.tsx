@@ -1,10 +1,13 @@
 import { createSignal, For, Show } from "solid-js";
 import { live } from "../api";
-import type { Disk, HostPage, Item } from "../types";
-import { Alerts, Badge, DiskChart, MeterBar, Name, Page, Section, Table } from "../ui";
+import { param, setParams } from "../router";
+import type { Disk, HostPage, Item, ServersPage } from "../types";
+import { Alerts, Badge, Choice, DiskChart, MeterBar, Name, Page, Section, Table } from "../ui";
+import { RANGES, ServerCard } from "./Server";
 
 export default function Host(props: { name: string }) {
   const data = live<HostPage>(() => `/api/v1/ui/hosts/${encodeURIComponent(props.name)}`, "Name");
+  const now = live<ServersPage>(() => `/api/v1/ui/servers?host=${encodeURIComponent(props.name)}&hours=${param("range") || 1}`, "Host");
   const v = () => data.v!;
   const [warns, setWarns] = createSignal(false);
   return (
@@ -18,8 +21,11 @@ export default function Host(props: { name: string }) {
           <Show when={v().Hardware}> Hardware: {v().Hardware}.</Show>
         </Show>
       }
-      controls={<Show when={data.v}><div class="badges"><Show when={v().Stale}><Badge tone="danger">stale</Badge></Show><Show when={v().HasAgent && v().Mode && v().Mode !== "auto"}><Badge tone="warning">{v().Mode}</Badge></Show></div></Show>}
+      controls={<Show when={data.v}><Choice label="Load of the last" value={(param("range") || "1") as "1"} of={RANGES} set={(r) => setParams({ range: r === "1" ? "" : r })} /><div class="badges"><Show when={v().Stale}><Badge tone="danger">stale</Badge></Show><Show when={v().HasAgent && v().Mode && v().Mode !== "auto"}><Badge tone="warning">{v().Mode}</Badge></Show></div></Show>}
     >
+      <Show when={now.v?.Servers[0]}>
+        {(s) => <ServerCard s={s()} from={Date.parse(now.v!.From) / 1000} to={Date.parse(now.v!.To) / 1000} hours={now.v!.Hours} tick={now.since()} />}
+      </Show>
       <Show when={v().Notes?.length}><div class="notes"><For each={v().Notes}>{(n) => <p class="note">{n}</p>}</For></div></Show>
       <Section id="alerts" title="Alerts">
         <Show when={v().Alerts?.length} fallback={<p>No alerts.</p>}><Alerts of={v().Alerts!} /></Show>

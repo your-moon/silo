@@ -117,9 +117,9 @@ export const Choice = <T extends string>(props: { label: string; value: T; of: r
   </div>
 );
 
-/** How far behind the runners the page is: hosts are scanned every 15 minutes, so the newest jobs may not be here yet. */
+/** How far behind the runners the page is: a minute with the pulse, up to 15 on a host that only scans. */
 export const Lag = (props: { of: Fresh }) => (
-  <span class="lag" data-late={props.of.Late?.length ? "" : undefined} title="Runner hosts are read every 15 minutes">
+  <span class="lag" data-late={props.of.Late?.length ? "" : undefined} title="How long ago the newest runner host was heard">
     Updated {ago(props.of.ReadS)} ago<For each={props.of.Late}>{(l) => <>, <span class="warn">{l.Host} {ago(l.S)} ago</span></>}</For>
   </span>
 );
@@ -139,10 +139,12 @@ export const Icon = (props: { name?: keyof typeof ICONS; children?: JSX.Element 
 
 export const Day = (props: { name: string }) => <>{dayParts(props.name)[0]}<small>{dayParts(props.name)[1]}</small></>;
 
-/** Passed is the normal case and stays quiet; failed is filled and red. */
-export const State = (props: { failed: boolean }) => (
-  <svg class="state" data-failed={props.failed || undefined} viewBox="0 0 16 16" role="img" aria-label={props.failed ? "failed" : "passed"}>
-    <circle cx="8" cy="8" r={props.failed ? 7 : 6.250} />
-    <path d={props.failed ? "M5.700 5.700l4.600 4.600M10.300 5.700l-4.600 4.600" : "M5.300 8.200l1.900 1.900 3.600-4"} />
-  </svg>
+/** Passed is the normal case and stays quiet; failed is filled and red; running turns. */
+export const State = (props: { failed: boolean; running?: boolean }) => (
+  <Show when={!props.running} fallback={<svg class="state" data-running="" viewBox="0 0 16 16" role="img" aria-label="running"><circle cx="8" cy="8" r="6.250" /><path d="M8 1.750a6.250 6.250 0 016.250 6.250" /></svg>}>
+    <svg class="state" data-failed={props.failed || undefined} viewBox="0 0 16 16" role="img" aria-label={props.failed ? "failed" : "passed"}>
+      <circle cx="8" cy="8" r={props.failed ? 7 : 6.250} />
+      <path d={props.failed ? "M5.700 5.700l4.600 4.600M10.300 5.700l-4.600 4.600" : "M5.300 8.200l1.900 1.900 3.600-4"} />
+    </svg>
+  </Show>
 );

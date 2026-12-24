@@ -82,8 +82,8 @@ or build a static Linux binary:
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o silo-linux-amd64 ./cmd/silo
 ```
 
-One static binary, no daemon on an agent host: systemd timers run a scan every 15 minutes and a cleanup check every
-5 minutes. The pool server is the same binary (`silo serve`).
+One static binary, no daemon on an agent host: systemd timers run a scan every 15 minutes, a cleanup check every
+5 minutes and a pulse (running jobs and load) every minute. The pool server is the same binary (`silo serve`).
 
 ## How it works
 
@@ -107,9 +107,11 @@ See [docs/concepts.md](docs/concepts.md) and [docs/architecture.md](docs/archite
 ## Why is my pipeline slow?
 
 The pool server's first page answers that for a developer: how long each pipeline waited for a runner, how long it
-ran, and which runner it waited for.
+ran, which jobs held the slots it waited for, and whether the server was short of CPU, memory or disk.
 
-![The pipelines page: one pipeline opened, its jobs drawn as waiting and running time](docs/images/pipelines.png)
+![The pipelines page: one pipeline opened, with the jobs that held the slots while it waited](docs/images/pipelines.png)
+
+![A server: the jobs in its slots, CPU, memory, pressure and the programs behind them](docs/images/server.png)
 
 ![The queue page: a square per hour, stronger the longer jobs waited](docs/images/queue.png)
 

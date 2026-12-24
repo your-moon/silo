@@ -35,6 +35,17 @@ three digits, and says so.
 | `--keep-days N` | `90` | Delete local snapshots older than this (the newest is always kept). All are kept for 7 days, then one per hour until 14 days, then one per day. |
 | `--push URL` | none | After the scan, send the snapshot to this pool server (no central config; `--server` does both). Needs `--token-file`. |
 
+### `silo pulse`
+
+Records what a scan is too slow for, in some milliseconds: the CI jobs running now, the average CPU, memory and
+pressure since the pulse before (kept 8 days in `load/` of the state directory), and which programs used the CPU.
+`silo-pulse.timer` runs it every minute. With `--server` (or `--push`) and `--token-file` it sends them to the pool
+server; a server from before this command is left alone. Needs the `systemd-journal` group and no other privilege.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--json` | off | Print what was recorded as JSON. |
+
 ### `silo plan`
 
 Reads the latest scan and, for each disk below its headroom, picks the least valuable bytes until the disk is

@@ -1,0 +1,27 @@
+[Unit]
+Description=Silo pulse: the CI jobs running now and the load of the last minute
+Documentation=https://github.com/your-moon/silo/tree/main/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=silo
+# Reads the gitlab-runner journal and /proc. It needs no other group and no capability.
+SupplementaryGroups=systemd-journal
+EnvironmentFile=-/etc/silo/scan.env
+ExecStart=/usr/local/bin/silo pulse --state-dir /var/lib/silo/local $SILO_SCAN_ARGS
+TimeoutStartSec=55
+# A first read takes 7 days of journal at once.
+MemoryMax=1G
+# A start every minute is not worth two lines in the journal; an error is.
+LogLevelMax=notice
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/silo
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

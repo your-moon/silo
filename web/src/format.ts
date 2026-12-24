@@ -46,3 +46,11 @@ export function split(project: string): [name: string, group: string] {
   const i = project.lastIndexOf("/");
   return i < 0 ? [project, ""] : [project.slice(i + 1), project.slice(0, i)];
 }
+
+/** Bytes as the rest of Silo writes them: "3.8 GiB". */
+export function size(b: number): string {
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) (b /= 1024), i++;
+  return `${b >= 100 || i < 2 ? Math.round(b) : b.toFixed(1)} ${u[i]}`;
+}

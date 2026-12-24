@@ -8,6 +8,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- Why a job waited: opening a pipeline shows the jobs that held the host's slots meanwhile, a row per slot, how many
+  got one first, and whether the host's `concurrent` or the runner's `limit` was the reason. Running pipelines are listed
+  with their time so far.
+- What every server is doing: the running jobs, CPU, memory, CPU and disk pressure and the busiest programs, for the
+  last hour, day or week, on the Servers page, on top of Pipelines, and on the time axis of every pipeline. It comes
+  from the new `silo pulse`, run every minute by `silo-pulse.timer`. **On hosts that already run Silo, run the install
+  command again** (`rollout.sh` replaces the binary only).
 - A web app on the pool server that says why CI is slow. **Pipelines** draws the hours of the week as waiting and
   running time, splits each pipeline the same way, names the largest reason and draws its jobs on a time axis;
   **Queue** shows at what hours jobs wait for each runner, and whose. The wait is read from the `gitlab-runner` journal (`time_in_queue_seconds`), so jobs recorded by
@@ -35,6 +42,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A host whose `silo` user may not read the runner journal looked like one without jobs: with `-o json` `journalctl`
+  prints no hint. The scan now says so again.
 - Failed CI jobs were never recorded: the runner logs them as `WARNING: Job failed` (or `ERROR:`), and only lines
   starting with `Job failed` were read. Job counts, failure counts and pipelines now include them.
 - `silo apply` recorded a run as `evicted` when it deleted everything it was allowed to and the disk was still

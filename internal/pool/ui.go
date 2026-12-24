@@ -29,6 +29,8 @@ func (s *Server) registerUI(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/ui/nav", s.uiNav)
 	mux.HandleFunc("GET /api/v1/ui/pipelines", s.uiPipelines)
+	mux.HandleFunc("GET /api/v1/ui/pipelines/{id}", s.uiPipeline)
+	mux.HandleFunc("GET /api/v1/ui/servers", s.uiServers)
 	mux.HandleFunc("GET /api/v1/ui/queue", s.uiQueue)
 	mux.HandleFunc("GET /api/v1/ui/jobs", s.uiJobs)
 	mux.HandleFunc("GET /api/v1/ui/hosts", s.uiHosts)
@@ -75,15 +77,40 @@ func (s *Server) uiNav(w http.ResponseWriter, r *http.Request) {
 	}{report.NavHosts(hosts), s.Version})
 }
 
-func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
-	v := s.current()
+// allPipelines are the pipelines of the window, newest first, worked out once per view.
+func (s *Server) allPipelines(v *fleetView) []ci.Pipeline {
 	v.pipeOnce.Do(func() {
 		v.pipelines, v.activity = ci.Pipelines(v.ci, s.Now(), ci.Window), ci.Activity(v.ci, s.Now())
 	})
+	return v.pipelines
+}
+
+// uiPipeline is what the list does not carry: why each job of one pipeline waited, and what its servers did meanwhile.
+func (s *Server) uiPipeline(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	v := s.current()
+	for _, p := range s.allPipelines(v) {
+		if p.ID == id {
+			writeUI(w, report.PipelineDetail(p, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.samples))
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+// uiServers is every host now: its jobs, its load and its disks.
+func (s *Server) uiServers(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
+	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
+	writeUI(w, report.Servers(v.ci, s.lives(v), s.Now(), s.gitlabURL(), r.URL.Query().Get("host"), hours, s.samples))
+}
+
+func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
 	q := r.URL.Query()
 	open, _ := strconv.ParseInt(q.Get("open"), 10, 64)
 	hour, _ := strconv.ParseInt(q.Get("hour"), 10, 64)
-	pg := report.PipelinesView(v.pipelines, v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open, Hour: hour})
+	pg := report.PipelinesView(s.allPipelines(v), v.ci, s.Now(), s.gitlabURL(), report.PipelineQuery{Text: q.Get("q"), Sort: q.Get("sort"), Open: open, Hour: hour})
 	pg.Hours = v.activity
 	writeUI(w, pg)
 }

@@ -133,6 +133,7 @@ func (s *Server) firing() []alerts.Firing {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/snapshots", s.postSnapshot)
+	mux.HandleFunc("POST /api/v1/pulse", s.postPulse)
 	mux.HandleFunc("POST /api/v1/join", s.join)
 	mux.HandleFunc("GET /api/v1/config/{host}", s.getConfig)
 	mux.HandleFunc("GET /install.sh", s.installScript)
@@ -484,7 +485,7 @@ func (s *Server) current() *fleetView {
 			continue
 		}
 		v.hosts = append(v.hosts, l.HostWith(s.cfgFor(n), s.Now(), PlanTarget, topo.Growths(n, links, states)))
-		v.ci = append(v.ci, ci.HostData{Name: n, Snap: l.Cur, Jobs: s.jobsOf(n)})
+		v.ci = append(v.ci, s.ciData(n, l.Cur))
 	}
 	v.topo = s.topology(in)
 	s.mu.Lock()

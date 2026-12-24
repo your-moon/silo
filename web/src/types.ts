@@ -7,11 +7,11 @@ export type Nav = { Hosts: List<{ Name: string; Tone: Tone }>; Version: string }
 
 export type Seg = { Kind: "run" | "wait" | "idle"; S: number };
 export type Job = {
-  ID: number; Link: string; Runner: string; Host: string; Failed: boolean; FailureReason: string;
+  ID: number; Link: string; Runner: string; Host: string; Failed: boolean; Running: boolean; FailureReason: string;
   Q: number; S: number; E: number; WaitS: number; RunS: number; WaitKnown: boolean; QueueSize: number;
 };
 export type Pipeline = {
-  ID: number; Link: string; Project: string; Failed: boolean; WaitKnown: boolean; Start: string; End: string;
+  ID: number; Link: string; Project: string; Failed: boolean; Running: boolean; WaitKnown: boolean; Start: string; End: string;
   ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;
 };
 export type PipelinesPage = {
@@ -22,7 +22,7 @@ export type PipelinesPage = {
 export type Hour = { WaitS: number; RunS: number; Jobs: number };
 
 export type RunnerQueue = {
-  Runner: string; Host: string; Jobs: number; Known: number; P50S: number; P90S: number; TotalS: number; Peak: number;
+  Runner: string; Host: string; Jobs: number; Known: number; P50S: number; P90S: number; TotalS: number; Peak: number; Slots: number; Limit: number;
   Hours: { Jobs: number; P90S: number }[];
 };
 export type ProjectQueue = {
@@ -92,3 +92,25 @@ export type CachesPage = {
   }>;
   BuildCache: List<{ Proto: string; Entries: string; Size: string; Hits: string; Misses: string; Rate: string; Puts: string; Rejected: string }>;
 };
+
+/** One point of a server's load. All but T, Load1 and Jobs are percentages. */
+export type Point = { T: number; CPU: number; IOWait: number; Steal: number; PCPU: number; PMem: number; PIO: number; Load1: number; Mem: number; Jobs: number };
+export type Holder = {
+  ID: number; PipelineID: number; Link: string; Project: string; Runner: string; Status: string; HeldS: number; From: number; To: number; Same: boolean;
+};
+export type Wait = {
+  JobID: number; Host: string; S: number; Slots: number; Limit: number; FullS: number; LimitS: number; FreeS: number; Ahead: number; Later: number;
+  Why: string; Holders: List<Holder>; More: number; MoreS: number;
+};
+export type Ran = Point & { JobID: number; Known: number };
+export type PipelineDetail = {
+  ID: number; Waits: Wait[]; Ran: Ran[]; Servers: { Host: string; Cores: number; MemB: number; Since: string | null; Points: List<Point> }[];
+};
+export type RunningJob = { ID: number; PipelineID: number; Link: string; Project: string; Runner: string; RunS: number; WaitS: number };
+export type Server = {
+  Host: string; Pulse: boolean; Fresh: boolean; AgeS: number; Cores: number; CPUModel: string; MemB: number; SwapB: number; OS: string; Kernel: string; UpS: number;
+  Now: Point | null; Mem: number; Procs: List<{ name: string; n: number; cores: number; mem: number }>; Slots: number; Running: RunningJob[];
+  Limits: List<{ Name: string; Limit: number; Busy: number }>; Waiting: number; TakenS: number; LastEndS: number; Jobs24: number; Failed24: number; WaitS24: number;
+  Disks: List<{ Mount: string; Used: number; Size: number; Free: number; Pct: number }>; Points: List<Point>; Since: string | null; Notes: List<string>;
+};
+export type ServersPage = { Servers: Server[]; Hours: number; From: string; To: string };

@@ -32,6 +32,7 @@ type pipelineJobView struct {
 	Link          string
 	Runner, Host  string
 	Failed        bool
+	Running       bool
 	FailureReason string
 	Q, S, E       float64 // queued, started, ended: seconds from the pipeline's start
 	WaitS, RunS   float64
@@ -42,7 +43,7 @@ type pipelineJobView struct {
 type pipelineView struct {
 	ID                          int64
 	Link, Project               string
-	Failed, WaitKnown           bool
+	Failed, WaitKnown, Running  bool
 	Start, End                  time.Time
 	ActiveS, RunS, WaitS, IdleS float64
 	Segs                        []ci.Seg
@@ -89,7 +90,11 @@ func freshness(hd []ci.HostData, now time.Time) Freshness {
 		if h.Snap == nil || len(h.Jobs) == 0 {
 			continue
 		}
-		age := now.Sub(h.Snap.SeenAt())
+		seen := h.Snap.SeenAt()
+		if h.Pulse.After(seen) {
+			seen = h.Pulse
+		}
+		age := now.Sub(seen)
 		if f.ReadS < 0 || age.Seconds() < f.ReadS {
 			f.ReadS = max(0, age.Seconds())
 		}
@@ -190,12 +195,12 @@ func matches(p ci.Pipeline, text string, id int64) bool {
 }
 
 func pipelineOf(p ci.Pipeline, gitlab string) pipelineView {
-	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Failed: p.Failed, WaitKnown: p.WaitKnown,
+	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Failed: p.Failed, Running: p.Running, WaitKnown: p.WaitKnown,
 		Start: p.Start, End: p.End, ActiveS: p.ActiveS(), RunS: p.RunS, WaitS: p.WaitS, IdleS: p.IdleS, Segs: p.Segs, Why: p.Why, WaitedFor: p.WaitedFor}
 	for _, j := range p.Jobs {
 		at := func(t time.Time) float64 { return t.Sub(p.Start).Seconds() }
 		v.Jobs = append(v.Jobs, pipelineJobView{ID: j.ID, Link: gitlabPath(gitlab, p.Project, "jobs", j.ID), Runner: j.Runner, Host: j.Host,
-			Failed: j.Status != "success", FailureReason: strings.ReplaceAll(j.FailureReason, "_", " "), Q: at(j.Queued), S: at(j.Start), E: at(j.End),
+			Failed: j.Status != "success" && j.Status != ci.StatusRunning, Running: j.Status == ci.StatusRunning, FailureReason: strings.ReplaceAll(j.FailureReason, "_", " "), Q: at(j.Queued), S: at(j.Start), E: at(j.End),
 			WaitS: j.WaitS, RunS: j.RunS, WaitKnown: j.WaitKnown, QueueSize: j.QueueSize})
 	}
 	return v

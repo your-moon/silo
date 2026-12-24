@@ -54,3 +54,41 @@ export function axis(segs: Seg[]): Axis {
 export function heat(s: number): number {
   return s < 5 ? 0.06 : Math.min(1, 0.16 + 0.84 * (Math.log(Math.max(10, s) / 10) / Math.log(180)));
 }
+
+/** A line and the area under it, on a 1000 by 100 canvas. v is 0 to 100. */
+export type Trace = { line: string; area: string };
+
+/**
+ * Draws a series between two unix times. Where the server sent nothing for longer than gap seconds the line breaks:
+ * a straight line across would claim a load nobody measured.
+ */
+export function trace<T extends { T: number }>(points: readonly T[], v: (p: T) => number, x: (t: number) => number, gap: number): Trace {
+  const runs: [number, number][][] = [];
+  let last = -Infinity;
+  for (const p of points) {
+    if (p.T - last > gap) runs.push([]);
+    runs.at(-1)!.push([Math.round(x(p.T) * 100) / 10, Math.round(1000 - 10 * Math.min(100, Math.max(0, v(p)))) / 10]);
+    last = p.T;
+  }
+  let line = "";
+  let area = "";
+  for (const r of runs) {
+    // One reading alone is a short dash, or it would not be seen at all.
+    const at = r.length > 1 ? r : [[r[0]![0] - 3, r[0]![1]] as [number, number], r[0]!];
+    const path = at.map(([a, b], i) => `${i ? "L" : "M"}${a} ${b}`).join("");
+    line += path;
+    area += `${path}L${at.at(-1)![0]} 100L${at[0]![0]} 100Z`;
+  }
+  return { line, area };
+}
+
+/** Puts jobs that held slots into rows so that no two in a row overlap: each row is a slot. */
+export function rows<T extends { From: number; To: number }>(held: readonly T[], slack = 1): T[][] {
+  const out: T[][] = [];
+  for (const h of [...held].sort((a, b) => a.From - b.From || a.To - b.To)) {
+    const row = out.find((r) => r.at(-1)!.To <= h.From + slack);
+    if (row) row.push(h);
+    else out.push([h]);
+  }
+  return out;
+}

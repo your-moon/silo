@@ -285,6 +285,13 @@ func TestReadingTheJournalAgainFillsInTheWait(t *testing.T) {
 	if n := read(taken, done); len(n) != 1 || n[0].QueueS != 94.25 {
 		t.Errorf("the server must learn the wait too: %+v", n)
 	}
+	withSlots := jline(t, strings.Replace(takenLine, "job=4101", "job=4101 max_builds=2", 1), "s=1", at.UnixMicro())
+	if n := read(withSlots, done); len(n) != 1 || n[0].Slots != 2 {
+		t.Errorf("a job recorded without its host's slots gets them: %+v", n)
+	}
+	if n := read(taken, done); len(n) != 0 {
+		t.Errorf("and does not lose them again: %+v", n)
+	}
 	if n := read(done); len(n) != 0 {
 		t.Errorf("a read without the wait says nothing new: %+v", n)
 	}
@@ -314,5 +321,113 @@ func TestParseLineKeepsTheFailureReason(t *testing.T) {
 	j, ok := ParseLine(`Job failed: exit status 1  duration_s=3 exit_code=1 failure_reason=script_failure job=9 job-status=failed project=2`)
 	if !ok || j.FailureReason != "script_failure" {
 		t.Fatalf("%v %+v", ok, j)
+	}
+}
+
+const tookLine = `Added job to processing list                        builds=1 job=4102 max_builds=2 pipeline_id=3002 project=201 project_full_path=acme/shop queue_depth=1 queue_size=3 runner=r-ci-1 runner_name="ci-1 shell" time_in_queue_seconds=31`
+
+func TestATakenJobCarriesWhatNamesItAndTheSlots(t *testing.T) {
+	tk, ok := ParseTaken(colour(tookLine))
+	want := Taken{ID: 4102, QueueS: 31, QueueSize: 3, ProjectID: 201, Project: "acme/shop", PipelineID: 3002, Runner: "r-ci-1", RunnerName: "ci-1 shell", Slots: 2}
+	if !ok || tk != want {
+		t.Fatalf("got %+v\nwant %+v", tk, want)
+	}
+}
+
+func journal(at time.Time, msgs ...string) []byte {
+	var b strings.Builder
+	for i, m := range msgs {
+		raw, _ := json.Marshal(map[string]string{"MESSAGE": m, "__REALTIME_TIMESTAMP": strconv.FormatInt(at.Add(time.Duration(i)*time.Second).UnixMicro(), 10), "__CURSOR": "c" + strconv.FormatInt(at.Unix()+int64(i), 10)})
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+func reads(js ...[]byte) Source {
+	return func(ctx context.Context, args []string) ([]byte, string, error) {
+		if len(js) == 0 {
+			return nil, "", nil
+		}
+		j := js[0]
+		js = js[1:]
+		return j, "", nil
+	}
+}
+
+func TestCollectKnowsWhatStillRuns(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	other := strings.Replace(tookLine, "job=4102", "job=4103", 1)
+	done := strings.Replace(realLine, "job=4101", "job=4102", 1)
+	running := func(js ...[]byte) string {
+		s := Store{Dir: t.TempDir()}
+		var res Result
+		var err error
+		src := reads(js...)
+		for range js {
+			if res, err = s.Collect(context.Background(), src, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var ids []string
+		for _, r := range res.Running {
+			ids = append(ids, strconv.FormatInt(r.ID, 10))
+		}
+		return strings.Join(ids, " ")
+	}
+	at := now.Add(-time.Hour)
+	if got := running(journal(at, tookLine, other)); got != "4102 4103" {
+		t.Errorf("two taken: %q", got)
+	}
+	if got := running(journal(at, tookLine, other), journal(at.Add(time.Minute), done)); got != "4103" {
+		t.Errorf("one ended in a later read: %q", got)
+	}
+	if got := running(journal(at, tookLine, other, "Removed job from processing list  builds=1 job=4103 max_builds=2")); got != "4102" {
+		t.Errorf("one was dropped without a result: %q", got)
+	}
+	if got := running(journal(at, tookLine, "Starting multi-runner from /etc/gitlab-runner/config.toml...  builds=0 max_builds=0", other)); got != "4103" {
+		t.Errorf("a runner that starts again runs nothing it ran before: %q", got)
+	}
+}
+
+// The pulse reads the journal fifteen times between two scans. What it finds must still reach the server with a scan.
+func TestJobsStayPendingUntilASnapshotCarriedThem(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s := Store{Dir: t.TempDir()}
+	src := reads(journal(now.Add(-time.Hour), realLine), nil, nil, nil, nil)
+	collect := func() Result {
+		t.Helper()
+		r, err := s.Collect(context.Background(), src, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := collect(); len(r.New) != 1 || len(r.Pending) != 1 {
+		t.Fatalf("%+v", r)
+	}
+	r := collect()
+	if len(r.New) != 0 || len(r.Pending) != 1 || r.Pending[0].ID != 4101 {
+		t.Fatalf("read by the pulse, not delivered yet: %+v", r)
+	}
+	if err := s.Delivered(r.Pending); err != nil {
+		t.Fatal(err)
+	}
+	if r := collect(); len(r.Pending) != 0 {
+		t.Fatalf("delivered twice: %+v", r.Pending)
+	}
+}
+
+// With -o json journalctl prints no hint when it may not show the unit's entries.
+func TestAnUnreadableJournalIsNotAnIdleRunner(t *testing.T) {
+	src := func(ctx context.Context, args []string) ([]byte, string, error) {
+		if strings.Contains(strings.Join(args, " "), "json") {
+			return nil, "", nil
+		}
+		return []byte("-- No entries --\n"), "Hint: You are currently not seeing messages from other users and the system.\n", nil
+	}
+	r, err := Store{Dir: t.TempDir()}.Collect(context.Background(), src, time.Now())
+	if err != nil || r.Note != ErrUnreadable.Error() {
+		t.Fatalf("%+v %v", r, err)
 	}
 }

@@ -37,11 +37,11 @@ function App() {
           <Item href="/queue" text="Queue"><path d="M4.5 2h7M4.5 14h7M5 2c0 3.5 3 4 3 6s-3 2.500-3 6M11 2c0 3.500-3 4-3 6s3 2.500 3 6" /></Item>
           <Item href="/jobs" text="Job times"><circle cx="8" cy="8.500" r="5.500" /><path d="M8 8.500v-3M6.500 1.500h3" /></Item>
           <Item href="/caches" text="Caches"><path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" /></Item>
-          <Item href="/hosts" text="Hosts"><rect x="2" y="2.500" width="12" height="4.500" rx="1.500" /><rect x="2" y="9" width="12" height="4.500" rx="1.500" /><path d="M4.750 4.750h.01M4.750 11.250h.01" stroke-width="1.8" /></Item>
+          <Item href="/hosts" text="Servers"><rect x="2" y="2.500" width="12" height="4.500" rx="1.500" /><rect x="2" y="9" width="12" height="4.500" rx="1.500" /><path d="M4.750 4.750h.01M4.750 11.250h.01" stroke-width="1.8" /></Item>
         </nav>
         <Show when={nav.v?.Hosts?.length}>
-          <nav class="hosts" aria-label="Hosts">
-            <p class="cap">Hosts</p>
+          <nav class="hosts" aria-label="Servers">
+            <p class="cap">Servers</p>
             <For each={nav.v!.Hosts!.slice(0, HOSTS)}>
               {(h) => (
                 <a href={`/hosts/${encodeURIComponent(h.Name)}`} aria-current={host() === h.Name ? "page" : undefined}>

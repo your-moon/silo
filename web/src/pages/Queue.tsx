@@ -68,7 +68,9 @@ function Runner(props: { r: RunnerQueue; from: number }) {
           <div><dt>Half waited under</dt><dd>{dur(props.r.P50S)}</dd></div>
           <div><dt>1 in 10 waited over</dt><dd>{dur(props.r.P90S)}</dd></div>
           <div><dt>Jobs</dt><dd>{num(props.r.Jobs)}</dd></div>
-          <div title="If this is the runner's own limit while jobs wait, the runner is what they wait for"><dt>Most at once</dt><dd>{props.r.Peak}</dd></div>
+          <Show when={props.r.Slots}><div title="Jobs this server runs at once, all its runners together"><dt>Slots on the server</dt><dd>{props.r.Slots}</dd></div></Show>
+          <Show when={props.r.Limit}><div title="Jobs this runner takes at once"><dt>Runner limit</dt><dd>{props.r.Limit}</dd></div></Show>
+          <div title="The most jobs of this runner seen running together"><dt>Most at once</dt><dd>{props.r.Peak}</dd></div>
         </dl>
       </div>
       <div class="heat" onPointerLeave={() => setOver(-1)}>

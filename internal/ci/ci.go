@@ -23,6 +23,10 @@ type HostData struct {
 	Name string
 	Snap *scan.Snapshot
 	Jobs []jobs.Job
+
+	// From a host that sends a pulse, and only while it does.
+	Running []jobs.Taken
+	Pulse   time.Time // when it last did, zero without one
 }
 
 // ---- duplicate caches ----

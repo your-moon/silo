@@ -7,11 +7,13 @@ const seen = new Map<string, unknown>(); // the last answer of every address, so
 /**
  * The live answer of an address: read again every 15 s while the page is visible. New data is merged into the old, so
  * only what changed is redrawn; scroll, focus and open rows stay. On an error the last answer stays, with the error.
+ * An empty address asks nothing.
  */
 export function live<T extends object>(url: () => string, key = "ID") {
   const [store, set] = createStore<{ v?: T }>({});
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(true); // showing nothing yet, or the answer to another question
+  const [stamp, setStamp] = createSignal(Date.now());
   let ctl: AbortController | undefined;
 
   async function load(u: string) {
@@ -25,6 +27,7 @@ export function live<T extends object>(url: () => string, key = "ID") {
       if (seen.size > 40) seen.clear();
       seen.set(u, v);
       set("v", reconcile(structuredClone(v), { key }) as never);
+      setStamp(Date.now());
       setError("");
       setBusy(false);
     } catch (e) {
@@ -36,13 +39,14 @@ export function live<T extends object>(url: () => string, key = "ID") {
 
   createEffect(
     on(url, (u) => {
+      if (!u) return;
       const old = seen.get(u) as T | undefined;
       if (old) set("v", reconcile(structuredClone(old), { key }) as never);
       setBusy(!old);
       void load(u);
     }),
   );
-  const again = () => document.hidden || void load(url());
+  const again = () => document.hidden || !url() || void load(url());
   const timer = setInterval(again, EVERY);
   document.addEventListener("visibilitychange", again);
   onCleanup(() => {
@@ -50,5 +54,10 @@ export function live<T extends object>(url: () => string, key = "ID") {
     document.removeEventListener("visibilitychange", again);
     ctl?.abort();
   });
-  return { get v() { return store.v; }, error, busy };
+  /** Seconds since the answer came, counting: what runs keeps running between two answers. */
+  const since = () => Math.max(0, Math.floor((second() - stamp()) / 1000));
+  return { get v() { return store.v; }, error, busy, since };
 }
+
+const [second, setSecond] = createSignal(Date.now());
+setInterval(() => document.hidden || setSecond(Date.now()), 1000);

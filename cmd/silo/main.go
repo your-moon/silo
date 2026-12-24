@@ -35,6 +35,7 @@ import (
 const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report, alerts and serve never delete anything.
 
   silo scan   [--config FILE] [--state-dir DIR] [--json] [--top N] [--keep-days 90] [--server URL --token-file FILE | --push URL --token-file FILE]
+  silo pulse  [--json] [--state-dir DIR] [--server URL --token-file FILE]     every minute: the CI jobs running now and the load of the last minute
   silo plan   [--target-used PCT] [--budgets] [--disk MOUNT] [--protect-recent 2h] [--include-unknown] [--config FILE] [--state-dir DIR]
   silo report [--out FILE.html] [--target-used PCT] [--config FILE] [--state-dir DIR]
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
@@ -72,6 +73,8 @@ func main() {
 	switch os.Args[1] {
 	case "scan":
 		err = cmdScan(os.Args[2:])
+	case "pulse":
+		err = cmdPulse(os.Args[2:])
 	case "plan":
 		err = cmdPlan(os.Args[2:])
 	case "report":
@@ -224,6 +227,7 @@ func cmdScan(args []string) error {
 		return err
 	}
 	collectJobs(snap, store)
+	snap.Runner = scan.ReadRunnerConfig(scan.RunnerConfigFile)
 	snap.LastApply = scan.ReadLastApply(store.Dir)
 	snap.LastCheck = scan.ReadLastCheck(store.Dir)
 	snap.Evictions = scan.ReadEvictions(store.Dir, time.Now())
@@ -233,6 +237,9 @@ func cmdScan(args []string) error {
 		ConfigNote: cres.Note, ConfigError: cres.Err, SandboxProblems: scan.ReadSandbox(store.Dir), ConfigIgnored: cres.Ignored}
 	if err := store.Save(snap); err != nil {
 		return fmt.Errorf("saving snapshot: %w", err)
+	}
+	if err := (jobs.Store{Dir: store.Dir}).Delivered(snap.Jobs); err != nil {
+		fmt.Fprintln(os.Stderr, "silo: job record:", err) // they go out again with the next snapshot, which counts none twice
 	}
 	if *keepDays > 0 {
 		for _, err := range store.Compact(time.Now(), time.Duration(*keepDays)*24*time.Hour).Failed {
@@ -261,7 +268,7 @@ func collectJobs(snap *scan.Snapshot, store state.Store) {
 		snap.JobsNote = "job record: " + err.Error()
 		return
 	}
-	snap.Jobs, snap.JobsNote = res.New, res.Note
+	snap.Jobs, snap.JobsNote = res.Pending, res.Note
 }
 
 // pushSnapshot sends the snapshots the server has not got yet, oldest first

@@ -3,13 +3,15 @@ import { live } from "../api";
 import { plural } from "../format";
 import { pick } from "../filter";
 import { param, setParams } from "../router";
-import type { HostsPage } from "../types";
-import { Alerts, Badge, MeterBar, Page, Section, Spark, Table } from "../ui";
+import type { HostsPage, ServersPage } from "../types";
+import { Alerts, Badge, Choice, MeterBar, Page, Section, Spark, Table } from "../ui";
+import { RANGES, ServerCard } from "./Server";
 
 const ALERTS = 12;
 
 export default function Hosts() {
   const data = live<HostsPage>(() => "/api/v1/ui/hosts", "Host");
+  const servers = live<ServersPage>(() => `/api/v1/ui/servers?hours=${param("range") || 1}`, "Host");
   const v = () => data.v!;
   const groups = () => Object.keys(data.v?.Groups ?? {}).sort();
   const seen = createMemo(() => pick(data.v?.Rows ?? [], data.v?.Alerts ?? [], data.v?.Groups ?? {}, param("group"), param("q")));
@@ -18,11 +20,12 @@ export default function Hosts() {
   const [all, setAll] = createSignal(false);
   return (
     <Page
-      title="Hosts"
+      title="Servers"
       data={data}
-      sub={<Show when={data.v}>{plural(total(), "host")}<Show when={seen().rows.length !== total()}>, {seen().rows.length} shown</Show><Show when={crit()}>, <span class="warn">{crit()} with a critical alert</span></Show>. Riskiest first.</Show>}
+      sub={<Show when={data.v}>{plural(total(), "server")}<Show when={seen().rows.length !== total()}>, {seen().rows.length} shown</Show><Show when={crit()}>, <span class="warn">{crit()} with a critical alert</span></Show></Show>}
       controls={
         <form onSubmit={(e) => e.preventDefault()}>
+          <Choice label="Load of the last" value={(param("range") || "1") as "1"} of={RANGES} set={(r) => setParams({ range: r === "1" ? "" : r })} />
           <Show when={groups().length}>
             <label class="vh" for="group">Group</label>
             <select id="group" value={param("group")} onChange={(e) => setParams({ group: e.currentTarget.value })}>
@@ -41,6 +44,13 @@ export default function Hosts() {
           <For each={v().Missing}>{(m) => <p class="note">Host {m}: no readable scan.</p>}</For>
           <For each={v().Failures}>{(f) => <p class="note" data-tone="danger">Alert webhook {f.Webhook} did not take its {f.Event} message for {f.Key} ({f.When}): {f.Error}. {plural(f.Pending, "message")} waiting.</p>}</For>
         </div>
+      </Show>
+      <Show when={servers.v}>
+        {(s) => (
+          <div class="servers">
+            <For each={s().Servers.filter((x) => seen().rows.some((r) => r.Host === x.Host))}>{(x) => <ServerCard s={x} from={Date.parse(s().From) / 1000} to={Date.parse(s().To) / 1000} hours={s().Hours} tick={servers.since()} link brief={s().Servers.length > 1} />}</For>
+          </div>
+        )}
       </Show>
       <Show when={v().Figures?.length}>
         <dl class="figs"><For each={v().Figures}>{(f) => <div><dt>{f.Label}</dt><dd>{f.Value}</dd><dd>{f.Note}</dd></div>}</For></dl>

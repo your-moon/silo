@@ -31,6 +31,7 @@ type Job struct {
 	QueueKnown    bool    `json:"queue_known,omitempty"` // the runner logged how long the job waited (0 s is an answer too)
 	QueueS        float64 `json:"queue_s,omitempty"`     // seconds between GitLab queueing the job and the runner taking it
 	QueueSize     int64   `json:"queue_size,omitempty"`  // jobs waiting for this runner when it took this one
+	Slots         int     `json:"slots,omitempty"`       // jobs the gitlab-runner on that host runs at once (its "concurrent")
 	FailureReason string  `json:"failure_reason,omitempty"`
 }
 
@@ -49,6 +50,14 @@ type Taken struct {
 	Time      time.Time `json:"time"`
 	QueueS    float64   `json:"queue_s"`
 	QueueSize int64     `json:"queue_size,omitempty"`
+
+	// What a job still running is known by.
+	ProjectID  int64  `json:"project_id,omitempty"`
+	Project    string `json:"project,omitempty"`
+	PipelineID int64  `json:"pipeline_id,omitempty"`
+	Runner     string `json:"runner,omitempty"`
+	RunnerName string `json:"runner_name,omitempty"`
+	Slots      int    `json:"slots,omitempty"`
 }
 
 // maxQueueS drops a wait that cannot be right. GitLab itself drops a job nobody took after a day.
@@ -69,13 +78,31 @@ func ParseTaken(msg string) (Taken, bool) {
 	if err != nil || !(q >= 0 && q <= maxQueueS) {
 		return Taken{}, false
 	}
-	t := Taken{ID: id, QueueS: q}
+	t := Taken{ID: id, QueueS: q, Project: kv["project_full_path"], Runner: kv["runner"], RunnerName: kv["runner_name"]}
 	t.QueueSize, _ = strconv.ParseInt(kv["queue_size"], 10, 64)
+	t.ProjectID, _ = strconv.ParseInt(kv["project"], 10, 64)
+	t.PipelineID, _ = strconv.ParseInt(kv["pipeline_id"], 10, 64)
+	if n, err := strconv.Atoi(kv["max_builds"]); err == nil && n > 0 && n < 10000 {
+		t.Slots = n
+	}
 	return t, true
 }
 
+// left reads the lines after which a job no longer runs although it logged no result: the runner dropped it, or the
+// runner itself started again (all is true) and nothing it ran before is left.
+func left(msg string) (id int64, all bool) {
+	msg = strings.TrimSpace(StripANSI(msg))
+	if strings.HasPrefix(msg, "Starting multi-runner") {
+		return 0, true
+	}
+	if strings.HasPrefix(msg, "Removed job from processing list") {
+		id, _ = strconv.ParseInt(fields(msg)["job"], 10, 64)
+	}
+	return id, false
+}
+
 func (j *Job) take(t Taken) {
-	j.QueueKnown, j.QueueS, j.QueueSize = true, t.QueueS, max(0, t.QueueSize)
+	j.QueueKnown, j.QueueS, j.QueueSize, j.Slots = true, t.QueueS, max(0, t.QueueSize), t.Slots
 }
 
 // OK is true for a job that passed.
@@ -218,6 +245,11 @@ func ParseJournal(r io.Reader, open map[int64]Taken) (found []Job, cursor string
 		tk, isTaken := Taken{}, false
 		if !ok {
 			if tk, isTaken = ParseTaken(msg); !isTaken {
+				if id, all := left(msg); all {
+					clear(open)
+				} else {
+					delete(open, id)
+				}
 				continue
 			}
 		}

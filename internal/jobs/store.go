@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/your-moon/silo/internal/lock"
 )
 
 const (
@@ -24,6 +26,10 @@ const (
 	StoreFile  = "jobs.json.gz"
 	CursorFile = "journal.cursor"
 	OpenFile   = "jobs.open.json" // jobs taken and not finished at the last read
+	// PendingFile holds the jobs no saved snapshot carries yet: the pulse reads the journal more often than the scan.
+	PendingFile = "jobs.pending.json"
+	lockFile    = "jobs.lock"
+	lockWait    = 20 * time.Second
 )
 
 // Store is a directory's job record: jobs.json.gz and, on a host that reads a journal, journal.cursor.
@@ -90,7 +96,18 @@ func (s Store) Add(fresh []Job, now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	on := make(map[int64]Job, len(old))
+	for _, j := range old {
+		on[j.ID] = j
+	}
+	same := true // a pulse repeats its jobs until a scan has carried them
+	for _, j := range fresh {
+		same = same && on[j.ID] == j
+	}
 	merged, added := Merge(old, fresh, now)
+	if same && len(merged) == len(old) {
+		return 0, nil
+	}
 	return added, s.save(merged)
 }
 
@@ -207,8 +224,10 @@ func Journalctl(ctx context.Context, args []string) ([]byte, string, error) {
 
 // Result of one Collect.
 type Result struct {
-	New  []Job  // jobs not on record before this read, or on record without their wait
-	Note string // why nothing could be read ("" when the journal was read)
+	New     []Job   // jobs not on record before this read, or on record without their wait
+	Pending []Job   // jobs no saved snapshot carries yet: New and those of earlier reads (see Delivered)
+	Running []Taken // jobs taken and not finished, oldest first
+	Note    string  // why nothing could be read ("" when the journal was read)
 }
 
 // Collect reads the runner journal after the saved cursor, records the jobs in the store (retention
@@ -219,6 +238,11 @@ func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, 
 	if src == nil {
 		src = Journalctl
 	}
+	lk, err := lock.AcquireFile(s.Dir, lockFile, lockWait, 100*time.Millisecond)
+	if err != nil {
+		return Result{}, err
+	}
+	defer lk.Release()
 	cur := s.Cursor()
 	stdout, stderr, err := src(ctx, Args(cur, FirstRead))
 	if nerr := CheckStderr(stderr); nerr != nil {
@@ -233,6 +257,12 @@ func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, 
 			return Result{Note: "journalctl failed: " + firstLine(stderr)}, nil
 		}
 		return Result{Note: "journalctl: " + err.Error()}, nil
+	}
+	if len(bytes.TrimSpace(stdout)) == 0 {
+		// Nothing new, or nothing this user may see: with -o json journalctl does not say which, without it it does.
+		if _, hint, _ := src(ctx, []string{"-u", "gitlab-runner", "-n", "1", "--no-pager"}); CheckStderr(hint) != nil {
+			return Result{Note: ErrUnreadable.Error()}, nil
+		}
 	}
 	open := s.loadOpen(now)
 	found, next, perr := ParseJournal(bytes.NewReader(stdout), open)
@@ -250,22 +280,78 @@ func (s Store) Collect(ctx context.Context, src Source, now time.Time) (Result, 
 	}
 	for _, j := range found {
 		// A job recorded by a version that did not read the wait gets it when the journal is read again.
-		if on, ok := have[j.ID]; !ok || j.QueueKnown && !on.QueueKnown {
+		if on, ok := have[j.ID]; !ok || j.QueueKnown && !on.QueueKnown || j.Slots > 0 && on.Slots == 0 {
 			have[j.ID] = j
 			fresh = append(fresh, j)
 		}
 	}
-	merged, _ := Merge(old, fresh, now)
-	if err := s.save(merged); err != nil {
-		return Result{}, err
+	// A pulse reads every minute: the record is written only when it changed.
+	if merged, _ := Merge(old, fresh, now); len(fresh) > 0 || len(merged) != len(old) || old == nil {
+		if err := s.save(merged); err != nil {
+			return Result{}, err
+		}
 	}
 	if err := s.saveOpen(open); err != nil {
+		return Result{}, err
+	}
+	pending, _ := Merge(s.pending(), fresh, now)
+	if err := s.savePending(pending); err != nil {
 		return Result{}, err
 	}
 	if err := s.SetCursor(next); err != nil {
 		return Result{}, err
 	}
-	return Result{New: fresh}, nil
+	res := Result{New: fresh, Pending: pending}
+	for _, t := range open {
+		res.Running = append(res.Running, t)
+	}
+	sort.Slice(res.Running, func(i, k int) bool { return res.Running[i].Time.Before(res.Running[k].Time) })
+	return res, nil
+}
+
+func (s Store) pending() []Job {
+	var js []Job
+	if b, err := os.ReadFile(filepath.Join(s.Dir, PendingFile)); err != nil || json.Unmarshal(b, &js) != nil {
+		return nil
+	}
+	return js
+}
+
+func (s Store) savePending(js []Job) error {
+	if len(js) == 0 {
+		if err := os.Remove(filepath.Join(s.Dir, PendingFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	b, err := json.Marshal(js)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(s.Dir, PendingFile, b)
+}
+
+// Delivered forgets the pending jobs that a saved snapshot now carries.
+func (s Store) Delivered(js []Job) error {
+	if len(js) == 0 {
+		return nil
+	}
+	lk, err := lock.AcquireFile(s.Dir, lockFile, lockWait, 100*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	defer lk.Release()
+	done := make(map[int64]bool, len(js))
+	for _, j := range js {
+		done[j.ID] = true
+	}
+	var keep []Job
+	for _, j := range s.pending() {
+		if !done[j.ID] {
+			keep = append(keep, j)
+		}
+	}
+	return s.savePending(keep)
 }
 
 func firstLine(s string) string {

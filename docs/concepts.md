@@ -207,10 +207,11 @@ time by more than 5 minutes, the pages flag the clock.
 
 The pool server serves a small web app. It is read only: nothing on it can delete.
 
-- **Pipelines** (`/`): the time all jobs waited and ran in every hour of the last 7 days, then one line per pipeline
+- **Pipelines** (`/`): what every server runs at this moment and how busy it is; then the time all jobs waited and ran in every hour of the last 7 days, then one line per pipeline
   that ended in them, all on one scale. Pick an hour to list the pipelines that waited or ran in it. Open a pipeline
-  for the reason it took as long as it did and its jobs on a time axis (`J` and `K` go to the next and the previous
-  one, `Esc` closes). Search by project path, pipeline id or job id (`/`); order by newest, slowest or longest wait.
+  for the reason it took as long as it did, [which jobs held the slots](#why-a-job-waited) while it waited, its jobs
+  on a time axis, and what the CPU and memory of its servers did on the same axis (`J` and `K` go to the next and the
+  previous one, `Esc` closes). A pipeline with a job still running is listed first. Search by project path, pipeline id or job id (`/`); order by newest, slowest or longest wait.
   The address keeps all of it, so a link to one pipeline can be shared.
 - **Queue** (`/queue`): one square per hour of the last 7 days for each runner, stronger the longer jobs waited (the
   p90 wait: one job in ten waited longer), and the projects whose jobs waited most.
@@ -218,7 +219,8 @@ The pool server serves a small web app. It is read only: nothing on it can delet
 - **Caches** (`/caches`): where each project's checkouts and caches are kept, the same cache on several hosts,
   pre-warmed base images, warm databases. "Cold" is flagged only when a host ran the project in the window through a
   runner that would keep that kind of cache, kept none, and another host in the same pool kept some.
-- **Hosts** (`/hosts`): one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
+- **Servers** (`/hosts`): each server now: the jobs in its slots, CPU, memory, [pressure](#the-load-of-a-server) over
+  the last hour, day or week, and the programs that use it. Below that the disks, one line per host, sorted by how soon it needs you: hosts with a critical alert first, then the
   lowest days until full, then the lowest free space against the headroom, then the name. `/hosts?group=NAME&q=text`
   filters by group and host name. `/hosts/<host>` is one host with disks, alerts, owners against budget, top items,
   fastest growers, orphans and the plan.
@@ -235,12 +237,37 @@ runner Silo does not see). Its length is running plus waiting. Two jobs that wai
 
 The wait of a job is what the runner logs when it takes the job (`time_in_queue_seconds`). What the pages cannot know:
 
-- A job shows after it ended and its host was scanned, so up to 15 minutes late. Jobs still queued are known to GitLab
-  only.
+- Jobs still queued are known to GitLab only. The runner says how many there were each time it takes one.
+- A host that sends no pulse (an older agent) shows a job after it ended and the host was scanned, so up to 15 minutes
+  late.
 - Jobs recorded by a Silo version that did not read the wait yet have none, and the pages say "not recorded" for them.
   To fill in the last 7 days after an upgrade, move `/var/lib/silo/local/journal.cursor` away on the runner host: the
   next scan reads the journal again and counts no job twice.
 - The runner logs no job name or stage, so jobs are shown by id, linked to GitLab when `gitlab_url` is set.
+
+### Why a job waited
+
+A `gitlab-runner` takes a job while fewer than its `concurrent` jobs run on the host, and fewer than the runner's own
+`limit` on that runner. For a job that waited 10 seconds or more, the page lays the other jobs of the host over the
+wait, a row per slot, and says which of the two was reached and for how long. "Got a slot first" counts the jobs that
+started in the meantime; "queued after this one" are those of them that GitLab got later: on shared runners it favours
+projects with fewer running jobs. Up to 10 seconds between two jobs count as taken, because a runner asks for the next
+one only every few seconds. If a slot stood free for longer the page says so, and that the runner's log gives no
+reason; it does not guess one.
+
+`concurrent` is what the runner logs with every job. A runner's `limit` is read by the scan from
+`/etc/gitlab-runner/config.toml`.
+
+### The load of a server
+
+Every minute `silo pulse` reads the kernel's running totals and stores the difference, so a figure is the true average
+of its minute. *CPU* is of all cores together. *Waiting for CPU* and *waiting for disk* are the kernel's pressure
+figures (`/proc/pressure`, "some"): the share of the time in which at least one task stood still for want of a core or
+of the disk. A CPU at 100% with little waiting is well used; from 40% waiting on, jobs run slower than the machine
+could run them, and the page says so. Then a second runner slot makes every job slower, and more cores help.
+
+Programs are listed by the kernel's name for them, never with their arguments. One that began and ended between two
+pulses is not seen.
 
 Job durations come from the runner's journal: each scan reads new `Job succeeded`, `Job failed` and `Added job to
 processing list` lines of `journalctl -u gitlab-runner` and keeps the jobs 30 days in `jobs.json.gz` (the scan unit

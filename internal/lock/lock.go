@@ -25,10 +25,15 @@ type Lock struct{ f *os.File }
 // until wait has passed. The lock is released by Release or when the process
 // exits, so a crash never leaves it stuck.
 func Acquire(dir string, wait, poll time.Duration) (*Lock, error) {
+	return AcquireFile(dir, File, wait, poll)
+}
+
+// AcquireFile is Acquire on another file of dir, for work that must not wait for a scan.
+func AcquireFile(dir, name string, wait, poll time.Duration) (*Lock, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, File), os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
