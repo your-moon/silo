@@ -108,6 +108,33 @@ func NeedBytes(d scan.Disk, h *Headroom, capPct float64) int64 {
 	return need
 }
 
+// WarmWithin is how recently a cache was used to count as warm: the next build most likely reads it again.
+const WarmWithin = 24 * time.Hour
+
+// warmMargin is the most warm bytes may give on top of the reserve, so that the next job's first files do not put
+// the disk below it again at once.
+const warmMargin = 1 << 30
+
+// MustBytes is the part of NeedBytes that may cost warm bytes: what brings the disk back to its reserve (or under
+// the hard cap). The rest of the need is hysteresis, a margin that is worth idle bytes only.
+func MustBytes(d scan.Disk, h *Headroom, capPct float64) int64 {
+	if h != nil && h.Hysteresis > warmMargin {
+		c := *h
+		c.Hysteresis = warmMargin
+		h = &c
+	}
+	return NeedBytes(d, h, capPct)
+}
+
+// Warm reports whether a candidate was used within WarmWithin, or may have been (its last use is unknown).
+// An orphan is never warm: nothing will read it again.
+func Warm(c Candidate, now time.Time) bool {
+	if c.Orphan {
+		return false
+	}
+	return UnknownUse(c) || idleHours(c, now) < WarmWithin.Hours()
+}
+
 // Class is what the item costs to refill: checkout, image, proxy, cache or buildkit.
 func Class(it scan.Item) string {
 	switch it.Kind {
@@ -305,10 +332,16 @@ func capBucketScores(cands []Candidate) {
 	}
 }
 
-// Pick takes candidates in rank order until need bytes are reached. Taking a
-// bucket of an evict item first takes that item's older buckets, so the
-// executor's single cutoff never frees bytes the plan did not count.
+// Pick takes candidates in rank order until need bytes are reached.
 func Pick(cands []Candidate, need int64) (picked []Candidate, got int64) {
+	return PickKeepingWarm(cands, need, need, time.Time{})
+}
+
+// PickKeepingWarm takes candidates in rank order until need bytes are reached,
+// but takes a warm one only while must bytes are not. Taking a bucket of an
+// evict item first takes that item's older buckets, so the executor's single
+// cutoff never frees bytes the plan did not count.
+func PickKeepingWarm(cands []Candidate, need, must int64, now time.Time) (picked []Candidate, got int64) {
 	siblings := map[string][]Candidate{} // evict buckets by item, oldest first
 	for _, c := range cands {
 		if c.Cutoff > 0 {
@@ -326,6 +359,9 @@ func Pick(cands []Candidate, need int64) (picked []Candidate, got int64) {
 	for _, c := range cands {
 		if got >= need {
 			break
+		}
+		if got >= must && Warm(c, now) {
+			continue
 		}
 		if c.Cutoff == 0 {
 			take(c)

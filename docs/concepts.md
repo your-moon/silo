@@ -32,8 +32,9 @@ Per disk, headroom is `max(min_free, 1.5 x burst)`.
 - A headroom is never more than half the disk.
 
 Apply acts on a disk only when free space is below its headroom, and then frees until free space is at least
-headroom plus hysteresis, where hysteresis is `max(5GiB, headroom / 4)`. A disk at or above its headroom is left
-alone. `--target-used PCT` is an optional hard cap on used percentage and is off in the timer.
+headroom plus hysteresis, where hysteresis is `max(5GiB, headroom / 4)`. Data used in the last 24 hours goes only
+to reach the headroom itself (plus 1 GiB), never for the hysteresis: that margin is not worth a cold build. A disk at
+or above its headroom is left alone. `--target-used PCT` is an optional hard cap on used percentage and is off in the timer.
 
 When every disk is above its headroom a run is `statfs` plus reading the newest snapshot: no lock, no walk, no
 Docker call, well under a second, one log line.

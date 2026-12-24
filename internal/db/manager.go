@@ -367,7 +367,7 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 		m.reserved[spare.Name] = true
 	}
 	m.mu.Unlock()
-	release := func() {
+	release := sync.OnceFunc(func() { // once: the refill may reserve the spare's name again right after
 		m.mu.Lock()
 		for _, n := range names {
 			delete(m.reserved, n)
@@ -376,7 +376,7 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 			delete(m.reserved, spare.Name)
 		}
 		m.mu.Unlock()
-	}
+	})
 	defer release()
 
 	now := m.Now()
@@ -404,6 +404,7 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 		res.Leases = append(res.Leases, Lease{DB: name, Expires: meta.Expires})
 	}
 	res.CopyMS = time.Since(t0).Milliseconds()
+	release() // before the refill, which counts reserved names as databases still being made
 	m.changed(ctx)
 	m.afterLease(req, rows, now)
 	return res, nil
