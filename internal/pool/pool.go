@@ -117,10 +117,10 @@ func (s *Server) AskGitLab(token func() (string, error)) {
 	s.GitLab = r
 }
 
-// jobName is what GitLab calls a job, empty when it was not asked.
-func (s *Server) jobName(project, pipeline, job int64) string {
+// told is what GitLab said about a pipeline, empty when it was not asked.
+func (s *Server) told(project, pipeline int64) gitlab.Info {
 	i, _ := s.GitLab.Get(project, pipeline)
-	return i.Jobs[job].Name
+	return i
 }
 
 // gitlabURL is gitlab_url of the current fleet.yaml (empty without one).

@@ -8,6 +8,7 @@ import { axis } from "../timeline";
 import type { Change, Job, Pipeline, PipelineDetail, PipelinesPage, Ran, ServersPage } from "../types";
 import { Icon, Lag, Page, State } from "../ui";
 import { Status } from "./Status";
+import { InLine } from "./InLine";
 import { Meanwhile, WhyWaited } from "./Why";
 
 const SORTS = [["", "Newest first"], ["waited", "Longest wait first"], ["slowest", "Slowest first"]] as const;
@@ -96,10 +97,10 @@ export default function Pipelines() {
   return (
     <Page title="Pipelines" wide plain data={data} controls={<Show when={data.v?.Fresh.Late?.length}><Lag of={data.v!.Fresh} /></Show>}>
       <Show when={data.v!.Total} fallback={<p class="empty">No pipeline yet. They appear once a host with a gitlab-runner journal has been scanned.</p>}>
-        <Status of={servers.v?.Servers ?? []} tick={servers.since()} />
-        <Show when={data.v!.GitLab.Error}><p class="note">Titles, branches and results may be out of date: {data.v!.GitLab.Error}.</p></Show>
         <div class="split" data-open={opened() ? "" : undefined}>
           <div class="list-side">
+            <Status of={servers.v?.Servers ?? []} tick={servers.since()} />
+            <Show when={data.v!.GitLab.Error}><p class="note">Titles, branches and results may be out of date: {data.v!.GitLab.Error}.</p></Show>
             <form class="tools" onSubmit={(e) => (e.preventDefault(), setParams({ q: text().trim(), open: "" }))}>
               <Show when={param("hour")}>
                 <button type="button" class="chip" onClick={() => setParams({ hour: "" })}>{hourName(Number(param("hour")) * 1000)}<Icon name="close" /><span class="vh">show every hour</span></button>
@@ -183,12 +184,17 @@ function Peek(props: { c: Change; p: Pipeline; show: (id: number) => void; step:
     const r = ran(long.ID);
     return r && r.PCPU >= SHORT && props.p.RunS > props.p.WaitS ? { ...r, host: long.Host, name: jobName(long) } : undefined;
   };
+  /** The runner, when all its jobs ran on the same one: then no job has to name it. */
+  const runner = () => {
+    const all = new Set((props.p.Jobs ?? []).map((j) => j.Runner));
+    return all.size === 1 ? [...all][0]! : "";
+  };
   const copy = () => (props.c.Twice ?? []).find((t) => t.Pipelines.includes(props.p.ID));
   return (
     <aside class="screen peek" aria-label={`Pipeline ${props.p.ID}`}>
       <header>
         <State of={props.p.Status} />
-        <div class="peek-name"><b>{named(props.c).title}</b><small>{split(props.p.Project)[0]} <Show when={props.c.MR}>{(m) => <Show when={m().Link} fallback={<>!{m().IID}</>}><a href={m().Link} target="_blank" rel="noreferrer">!{m().IID}</a></Show>}</Show> #{props.p.ID}</small></div>
+        <div class="peek-name"><b>{named(props.c).title}</b><small>{split(props.p.Project)[0]} <Show when={props.c.MR}>{(m) => <Show when={m().Link} fallback={<>!{m().IID}</>}><a href={m().Link} target="_blank" rel="noreferrer">!{m().IID}</a></Show>}</Show> <Show when={props.p.By}>by {props.p.By} </Show>#{props.p.ID}</small></div>
         <button type="button" class="icon" onClick={() => props.step(-1)} title="Previous (K)"><Icon name="up" /><span class="vh">Previous change</span></button>
         <button type="button" class="icon" onClick={() => props.step(1)} title="Next (J)"><Icon name="down" /><span class="vh">Next change</span></button>
         <button type="button" class="icon" onClick={props.close} title="Close (Esc)"><Icon name="close" /><span class="vh">Close</span></button>
@@ -211,16 +217,18 @@ function Peek(props: { c: Change; p: Pipeline; show: (id: number) => void; step:
         </div>
         <div class="lanes">
           <div class="lane-axis" aria-hidden="true"><For each={ax().ticks}>{(t) => <i style={{ left: `${t.x}%` }}><span>{t.label ? dur(t.label) : "0"}</span></i>}</For></div>
-          <ol><For each={props.p.Jobs}>{(j) => <Lane j={j} x={ax().x} gaps={ax().gaps} ran={ran(j.ID)} />}</For></ol>
+          <ol><For each={props.p.Jobs}>{(j) => <Lane j={j} x={ax().x} gaps={ax().gaps} ran={ran(j.ID)} quiet={!!runner()} />}</For></ol>
         </div>
+        <Show when={props.p.WaitKnown && detail()}>{(d) => <InLine d={d()} c={props.c} p={props.p} />}</Show>
         <Show when={detail()?.Waits.length}>
-          <details><summary>Who was ahead</summary><WhyWaited of={detail()!.Waits} name={(id) => props.p.Jobs?.find((j) => j.ID === id)?.Name ?? ""} /></details>
+          <details><summary>Slot by slot</summary><WhyWaited of={detail()!.Waits} name={(id) => props.p.Jobs?.find((j) => j.ID === id)?.Name ?? ""} /></details>
         </Show>
         <Show when={detail()?.Servers.some((x) => x.Points?.length)}>
           <details><summary>Server load</summary><Meanwhile d={detail()!} p={props.p} x={ax().x} /></details>
         </Show>
         <p class="props">
-          {when(props.p.Start)}<Show when={!props.p.Running}> to {time(props.p.End)}</Show>
+          <span>{when(props.p.Start)}<Show when={!props.p.Running}> to {time(props.p.End)}</Show></span>
+          <Show when={runner()}><span>on {runner()}</span></Show>
           <Show when={props.p.SHA}><span>{props.p.SHA.slice(0, 8)}</span></Show>
           <Show when={props.p.Link}><a href={props.p.Link} target="_blank" rel="noreferrer">Open in GitLab<Icon name="out" /></a></Show>
         </p>
@@ -229,7 +237,7 @@ function Peek(props: { c: Change; p: Pipeline; show: (id: number) => void; step:
   );
 }
 
-function Lane(props: { j: Job; x: (s: number) => number; gaps: { x: number; w: number; s: number }[]; ran?: Ran }) {
+function Lane(props: { j: Job; x: (s: number) => number; gaps: { x: number; w: number; s: number }[]; ran?: Ran; quiet: boolean }) {
   const q = () => props.x(props.j.Q);
   const s = () => props.x(props.j.S);
   const e = () => props.x(props.j.E);
@@ -237,7 +245,7 @@ function Lane(props: { j: Job; x: (s: number) => number; gaps: { x: number; w: n
     <li>
       <div class="lane-text">
         <Show when={props.j.Link} fallback={<b>{props.j.Name || `#${props.j.ID}`}</b>}><a href={props.j.Link} target="_blank" rel="noreferrer">{props.j.Name || `#${props.j.ID}`}</a></Show>
-        <span title={props.j.Name ? `Job #${props.j.ID}` : undefined}>{props.j.Runner}</span>
+        <Show when={!props.quiet}><span title={props.j.Name ? `Job #${props.j.ID}` : undefined}>{props.j.Runner}</span></Show>
         <Show when={props.j.Failed}><em>{props.j.FailureReason || "failed"}{props.j.Allowed ? ", allowed to" : ""}</em></Show>
         <Show when={props.j.Canceled}><span>canceled</span></Show>
         <Show when={(props.ran?.PCPU ?? 0) >= SHORT}><span class="hot" title={`While it ran, work on ${props.j.Host} stood in line for a core ${pct(props.ran!.PCPU)} of the time`}>short of CPU</span></Show>

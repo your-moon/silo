@@ -43,10 +43,12 @@ type Info struct {
 	SHA    string        `json:"sha,omitempty"`
 	Status string        `json:"status,omitempty"` // success, failed, canceled, skipped, manual, running, pending, ...
 	Title  string        `json:"title,omitempty"`  // of the commit
+	By     string        `json:"by,omitempty"`     // the name of who started it
 	MR     *MR           `json:"mr,omitempty"`
 	Jobs   map[int64]Job `json:"jobs,omitempty"`
 	At     time.Time     `json:"at"`               // when GitLab was asked
 	Hidden bool          `json:"hidden,omitempty"` // the token cannot see it, or it was deleted
+	Asked  int           `json:"asked,omitempty"`  // which questions were asked, see questions
 }
 
 // Settled tells whether GitLab is done with the pipeline: only a new job in it can change the answer.
@@ -74,6 +76,7 @@ const (
 	maxAnswer  = 8 << 20
 	maxPages   = 5
 	fileFormat = 1
+	questions  = 1 // raised when Info gets a field: older answers stay in use and are asked for again, last
 )
 
 // Reader asks GitLab about the pipelines Want names and remembers the answers.
@@ -171,15 +174,18 @@ func (r *Reader) Round(ctx context.Context) error {
 	refs := r.Want()
 	now := r.Now()
 	wanted := make(map[string]bool, len(refs))
-	var due []Ref
+	var due, old []Ref
 	r.mu.Lock()
 	for _, ref := range refs {
 		k := key(ref.Project, ref.Pipeline)
 		wanted[k] = true
 		if i, ok := r.known[k]; r.due(i, ok, ref, now) {
 			due = append(due, ref)
+		} else if i.Asked < questions && !i.Hidden {
+			old = append(old, ref)
 		}
 	}
+	due = append(due, old...)
 	changed := false
 	for k := range r.known {
 		if !wanted[k] {
@@ -203,7 +209,7 @@ func (r *Reader) Round(ctx context.Context) error {
 		if i, err = r.ask(ctx, base, token, ref, mrs); err != nil {
 			break
 		}
-		i.At = now
+		i.At, i.Asked = now, questions
 		r.mu.Lock()
 		r.known[key(ref.Project, ref.Pipeline)] = i
 		r.left--
@@ -266,7 +272,10 @@ var errHidden = errors.New("not found")
 // ask puts together what several addresses say about one pipeline.
 func (r *Reader) ask(ctx context.Context, base, token string, ref Ref, mrs map[string]*MR) (Info, error) {
 	project := fmt.Sprintf("%s/api/v4/projects/%d", base, ref.Project)
-	var p struct{ Source, Ref, SHA, Status string }
+	var p struct {
+		Source, Ref, SHA, Status string
+		User                     struct{ Name string }
+	}
 	at := fmt.Sprintf("%s/pipelines/%d", project, ref.Pipeline)
 	if _, err := r.get(ctx, at, token, &p); err != nil {
 		if errors.Is(err, errHidden) {
@@ -274,7 +283,7 @@ func (r *Reader) ask(ctx context.Context, base, token string, ref Ref, mrs map[s
 		}
 		return Info{}, err
 	}
-	i := Info{Source: p.Source, Ref: p.Ref, SHA: p.SHA, Status: p.Status, Jobs: map[int64]Job{}}
+	i := Info{Source: p.Source, Ref: p.Ref, SHA: p.SHA, Status: p.Status, By: p.User.Name, Jobs: map[int64]Job{}}
 	for next := "1"; next != "" && len(i.Jobs) < maxPages*100; {
 		var js []struct {
 			ID                  int64

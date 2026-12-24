@@ -53,7 +53,7 @@ func reader(t *testing.T, answers map[string]string, refs ...Ref) (*Reader, *fak
 }
 
 var answers = map[string]string{
-	"7/pipelines/50":                          `{"source":"merge_request_event","ref":"refs/merge-requests/12/head","sha":"aaa","status":"canceled"}`,
+	"7/pipelines/50":                          `{"source":"merge_request_event","ref":"refs/merge-requests/12/head","sha":"aaa","status":"canceled","user":{"name":"Ana Example","username":"ana"}}`,
 	"7/pipelines/50/jobs":                     `[{"id":1,"name":"test","stage":"check","status":"canceled","commit":{"title":"Fix login"}},{"id":2,"name":"lint","stage":"check","tag_list":["light"],"status":"failed","allow_failure":true,"commit":{"title":"Fix login"}}]`,
 	"7/merge_requests/12":                     `{"iid":12,"title":"Login error on top","source_branch":"login-error","merge_commit_sha":"mmm"}`,
 	"7/pipelines/51":                          `{"source":"push","ref":"main","sha":"mmm","status":"success"}`,
@@ -67,7 +67,7 @@ func TestAPipelineIsToldWithItsMergeRequestAndJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	i, ok := r.Get(7, 50)
-	if !ok || i.Status != "canceled" || i.MR == nil || *i.MR != (MR{12, "Login error on top", "login-error"}) || i.Title != "Fix login" {
+	if !ok || i.Status != "canceled" || i.MR == nil || *i.MR != (MR{12, "Login error on top", "login-error"}) || i.Title != "Fix login" || i.By != "Ana Example" {
 		t.Fatalf("%v %+v %+v", ok, i, i.MR)
 	}
 	if i.Jobs[1].Name != "test" || !i.Jobs[2].Allowed || len(i.Jobs[2].Tags) != 1 || i.Jobs[1].Allowed {
@@ -180,5 +180,28 @@ func TestWhatGitLabHidesOrFails(t *testing.T) {
 	r.Token = func() (string, error) { return "wrong", nil }
 	if err := r.Round(context.Background()); err == nil || !strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "wrong") {
 		t.Errorf("%v", err)
+	}
+}
+
+// An answer from before a question was added stays in use and is asked for again, after the pipelines nobody asked
+// about yet.
+func TestAnOlderAnswerIsCompletedLast(t *testing.T) {
+	r, f := reader(t, answers, Ref{7, 50, now.Add(-time.Hour)}, Ref{7, 51, now.Add(-time.Minute)})
+	r.known[key(7, 50)] = Info{Status: "canceled", Title: "Fix login", At: now}
+	if i, ok := r.Get(7, 50); !ok || i.Title != "Fix login" {
+		t.Fatalf("an older answer is still an answer: %+v", i)
+	}
+	if err := r.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.asked[0] != "7/pipelines/51" {
+		t.Errorf("the unknown one goes first: %v", f.asked)
+	}
+	if i, _ := r.Get(7, 50); i.By != "Ana Example" {
+		t.Errorf("%+v", i)
+	}
+	n := len(f.asked)
+	if err := r.Round(context.Background()); err != nil || len(f.asked) != n {
+		t.Errorf("asked again: %v %v", err, f.asked[n:])
 	}
 }

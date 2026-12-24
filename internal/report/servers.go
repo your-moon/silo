@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/your-moon/silo/internal/ci"
+	gl "github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/jobs"
 	"github.com/your-moon/silo/internal/load"
 	"github.com/your-moon/silo/internal/pulse"
@@ -21,8 +22,8 @@ type Live struct {
 // Samples reads a host's load between two times.
 type Samples func(host string, from, to time.Time) []load.Sample
 
-// Names is what GitLab calls a job, empty when it was not asked.
-type Names func(project, pipeline, job int64) string
+// Told is what GitLab said about a pipeline, the zero Info when it was not asked.
+type Told func(project, pipeline int64) gl.Info
 
 type holderView struct {
 	ID, PipelineID          int64
@@ -91,6 +92,17 @@ type PipelineDetailPage struct {
 	Waits   []waitView // of the jobs that waited, in the order they started
 	Ran     []ranView
 	Servers []serverLoad // the servers its jobs ran on, from its first queued job to its end
+	Ahead   []neighbour  // pipelines that held slots while its jobs waited
+	Behind  []neighbour  // pipelines whose jobs waited while its own held slots
+}
+
+// neighbour is another pipeline in the same line, as a developer knows it.
+type neighbour struct {
+	PipelineID         int64 // 0: its runner names no pipeline
+	Project, Title, By string
+	MR                 int64
+	Jobs               int
+	S                  float64
 }
 
 const (
@@ -100,8 +112,10 @@ const (
 )
 
 // PipelineDetail builds it.
-func PipelineDetail(p ci.Pipeline, hd []ci.HostData, lives map[string]Live, now time.Time, gitlab string, samples Samples, names Names) PipelineDetailPage {
+func PipelineDetail(p ci.Pipeline, hd []ci.HostData, lives map[string]Live, now time.Time, gitlab string, samples Samples, told Told) PipelineDetailPage {
 	pg := PipelineDetailPage{ID: p.ID, Waits: []waitView{}, Ran: []ranView{}, Servers: []serverLoad{}}
+	ahead, behind := ci.Around(p, hd, now)
+	pg.Ahead, pg.Behind = neighbours(ahead, told), neighbours(behind, told)
 	by := map[string]ci.HostData{}
 	for _, h := range hd {
 		by[h.Name] = h
@@ -113,7 +127,7 @@ func PipelineDetail(p ci.Pipeline, hd []ci.HostData, lives map[string]Live, now 
 		mem := l.Facts.Mem
 		if j.WaitS >= worthExplain {
 			if w, ok := h.ExplainWait(j.ID, now); ok {
-				pg.Waits = append(pg.Waits, waitOf(j, w, gitlab, names))
+				pg.Waits = append(pg.Waits, waitOf(j, w, gitlab, told))
 			}
 		}
 		if !seen[j.Host] {
@@ -135,7 +149,20 @@ func PipelineDetail(p ci.Pipeline, hd []ci.HostData, lives map[string]Live, now 
 	return pg
 }
 
-func waitOf(j ci.PipelineJob, w ci.Wait, gitlab string, names Names) waitView {
+func neighbours(in []ci.Neighbour, told Told) []neighbour {
+	out := make([]neighbour, 0, len(in))
+	for _, n := range in {
+		i := told(n.ProjectID, n.PipelineID)
+		v := neighbour{PipelineID: n.PipelineID, Project: n.Project, Title: i.Title, By: i.By, Jobs: n.Jobs, S: n.S}
+		if i.MR != nil {
+			v.Title, v.MR = i.MR.Title, i.MR.IID
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func waitOf(j ci.PipelineJob, w ci.Wait, gitlab string, told Told) waitView {
 	v := waitView{JobID: j.ID, Host: j.Host, S: w.S, Slots: w.Slots, Limit: w.Limit, FullS: w.FullS, LimitS: w.LimitS, FreeS: w.FreeS, Ahead: w.Ahead, Later: w.Later, Why: w.Why}
 	for i, h := range w.Holders {
 		if i >= maxHolders {
@@ -143,7 +170,7 @@ func waitOf(j ci.PipelineJob, w ci.Wait, gitlab string, names Names) waitView {
 			v.MoreS += h.HeldS
 			continue
 		}
-		v.Holders = append(v.Holders, holderView{ID: h.ID, PipelineID: h.PipelineID, Name: names(h.ProjectID, h.PipelineID, h.ID), Link: gitlabPath(gitlab, h.Project, "jobs", h.ID), Project: h.Project, Runner: h.Runner, Status: h.Status, HeldS: h.HeldS,
+		v.Holders = append(v.Holders, holderView{ID: h.ID, PipelineID: h.PipelineID, Name: told(h.ProjectID, h.PipelineID).Jobs[h.ID].Name, Link: gitlabPath(gitlab, h.Project, "jobs", h.ID), Project: h.Project, Runner: h.Runner, Status: h.Status, HeldS: h.HeldS,
 			From: h.From.Sub(j.Queued).Seconds(), To: h.To.Sub(j.Queued).Seconds(), Same: h.Same})
 	}
 	return v
@@ -222,7 +249,7 @@ type ServersPage struct {
 }
 
 // Servers builds it for one host (only set) or all, with the load of the last hours.
-func Servers(hd []ci.HostData, lives map[string]Live, now time.Time, gitlab, only string, hours int, samples Samples, names Names) ServersPage {
+func Servers(hd []ci.HostData, lives map[string]Live, now time.Time, gitlab, only string, hours int, samples Samples, told Told) ServersPage {
 	if hours != 24 && hours != 7*24 {
 		hours = 1
 	}
@@ -233,7 +260,7 @@ func Servers(hd []ci.HostData, lives map[string]Live, now time.Time, gitlab, onl
 		if only != "" && h.Name != only {
 			continue
 		}
-		pg.Servers = append(pg.Servers, serverOf(h, lives[h.Name], now, gitlab, names, func(mem int64) []LoadPoint {
+		pg.Servers = append(pg.Servers, serverOf(h, lives[h.Name], now, gitlab, told, func(mem int64) []LoadPoint {
 			return points(load.Thin(samples(h.Name, now.Add(-window), now), step), mem)
 		}))
 	}
@@ -253,7 +280,7 @@ func Servers(hd []ci.HostData, lives map[string]Live, now time.Time, gitlab, onl
 	return pg
 }
 
-func serverOf(h ci.HostData, l Live, now time.Time, gitlab string, names Names, series func(mem int64) []LoadPoint) ServerView {
+func serverOf(h ci.HostData, l Live, now time.Time, gitlab string, told Told, series func(mem int64) []LoadPoint) ServerView {
 	v := ServerView{Host: h.Name, Pulse: !l.At.IsZero(), Fresh: l.Fresh, Slots: h.SlotsOf(), LastEndS: -1, Running: []runningView{}, Recent: []recentView{}}
 	heard := l.At
 	if h.Snap != nil {
@@ -301,9 +328,9 @@ func serverOf(h ci.HostData, l Live, now time.Time, gitlab string, names Names, 
 			name = t.Runner
 		}
 		busy[name]++
-		v.Running = append(v.Running, runningView{ID: t.ID, PipelineID: t.PipelineID, Name: names(t.ProjectID, t.PipelineID, t.ID), Link: gitlabPath(gitlab, t.Project, "jobs", t.ID), Project: t.Project, Runner: name,
+		v.Running = append(v.Running, runningView{ID: t.ID, PipelineID: t.PipelineID, Name: told(t.ProjectID, t.PipelineID).Jobs[t.ID].Name, Link: gitlabPath(gitlab, t.Project, "jobs", t.ID), Project: t.Project, Runner: name,
 			RunS: max(0, now.Sub(t.Time).Seconds()), WaitS: t.QueueS})
-		v.Recent = append(v.Recent, recentView{ID: t.ID, PipelineID: t.PipelineID, Name: names(t.ProjectID, t.PipelineID, t.ID), Project: t.Project, From: t.Time.Unix(), To: now.Unix(), WaitS: t.QueueS, Running: true})
+		v.Recent = append(v.Recent, recentView{ID: t.ID, PipelineID: t.PipelineID, Name: told(t.ProjectID, t.PipelineID).Jobs[t.ID].Name, Project: t.Project, From: t.Time.Unix(), To: now.Unix(), WaitS: t.QueueS, Running: true})
 		took(t.Time, t.QueueSize)
 	}
 	for _, j := range h.Jobs {
@@ -314,7 +341,7 @@ func serverOf(h ci.HostData, l Live, now time.Time, gitlab string, names Names, 
 			took(j.Start(), j.QueueSize)
 		}
 		if now.Sub(j.Time) <= time.Hour {
-			v.Recent = append(v.Recent, recentView{ID: j.ID, PipelineID: j.PipelineID, Name: names(j.ProjectID, j.PipelineID, j.ID), Project: j.Project, Failed: j.Failed(), Canceled: j.Canceled(),
+			v.Recent = append(v.Recent, recentView{ID: j.ID, PipelineID: j.PipelineID, Name: told(j.ProjectID, j.PipelineID).Jobs[j.ID].Name, Project: j.Project, Failed: j.Failed(), Canceled: j.Canceled(),
 				From: j.Start().Unix(), To: j.Time.Unix(), WaitS: j.QueueS})
 		}
 		if now.Sub(j.Time) <= 24*time.Hour {

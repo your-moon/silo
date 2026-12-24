@@ -12,7 +12,7 @@ export type Job = {
 };
 export type Status = "passed" | "warned" | "failed" | "canceled" | "manual" | "queued" | "running";
 export type Pipeline = {
-  ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; Next: { Name: string; Tags: List<string> } | null; Start: string; End: string;
+  ID: number; Link: string; Project: string; Status: Status; Running: boolean; WaitKnown: boolean; Source: string; Branch: string; SHA: string; By: string; Next: { Name: string; Tags: List<string> } | null; Start: string; End: string;
   ActiveS: number; RunS: number; WaitS: number; IdleS: number; Segs: List<Seg>; Why: string; WaitedFor: string; Jobs: List<Job>;
 };
 export type Twice = { SHA: string; Pipelines: number[]; Jobs: string[]; S: number };
@@ -112,7 +112,10 @@ export type Wait = {
 export type Ran = Point & { JobID: number; Known: number };
 export type PipelineDetail = {
   ID: number; Waits: Wait[]; Ran: Ran[]; Servers: { Host: string; Cores: number; MemB: number; Since: string | null; Points: List<Point> }[];
+  Ahead: Neighbour[]; Behind: Neighbour[];
 };
+/** Another pipeline in the same line. S is how long it was ahead, or waited behind. */
+export type Neighbour = { PipelineID: number; Project: string; Title: string; By: string; MR: number; Jobs: number; S: number };
 /** A job of the last hour, for the picture of the slots. From and To are unix seconds; a running one ends now. */
 export type Recent = { ID: number; PipelineID: number; Name: string; Project: string; Failed: boolean; Canceled: boolean; From: number; To: number; WaitS: number; Running: boolean };
 export type RunningJob = { ID: number; PipelineID: number; Name: string; Link: string; Project: string; Runner: string; RunS: number; WaitS: number };

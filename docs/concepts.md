@@ -210,8 +210,8 @@ The pool server serves a small web app. It is read only: nothing on it can delet
 - **Pipelines** (`/`): whether a job would start now, what runs, and one line per change of the last 7 days: how long it
   waited and how long it took. With `--gitlab-token-file` a change is
   [a merge request with all its pipelines](#what-gitlab-adds); without it every pipeline is a line of its own. Open a
-  line for the reason it took as long as it did and its jobs on a time axis; [who was ahead](#why-a-job-waited) and what
-  the CPU and memory of its servers did meanwhile are one press further (`J` and `K` go to the next and the previous
+  line for the reason it took as long as it did, its jobs on a time axis, and [who was in line around it](#why-a-job-waited);
+  the slots one by one, and what the CPU and memory of its servers did meanwhile, are one press further (`J` and `K` go to the next and the previous
   one, `Esc` closes). Search by project path, pipeline or job id, and with GitLab by title, branch, job name or `!12`
   (`/`); order by newest, slowest or longest wait. The address keeps all of it, so a link to one pipeline can be shared.
 - **Queue** (`/queue`): the time all jobs waited and ran in every hour of the last 7 days (press an hour to list what
@@ -251,7 +251,7 @@ The wait of a job is what the runner logs when it takes the job (`time_in_queue_
 ### What GitLab adds
 
 A runner's log knows a job by its number. With `silo serve --gitlab-token-file` the server also asks GitLab, about each
-pipeline until it has ended, for its branch, commit, merge request, result and job names. Then:
+pipeline until it has ended, for its branch, commit, merge request, result, job names and who started it. Then:
 
 - The pipelines of a merge request are one change, and so is the pipeline that runs after its merge, found by its
   commit. Pipelines of one commit without a merge request are one change too. Scheduled pipelines stay apart.
@@ -276,6 +276,11 @@ reason; it does not guess one.
 
 `concurrent` is what the runner logs with every job. A runner's `limit` is read by the scan from
 `/etc/gitlab-runner/config.toml`.
+
+Above the slots an open pipeline names its neighbours. *Ahead of it* are the pipelines that held a slot of the host while
+one of its jobs waited, *behind it* the ones that waited while one of its jobs ran, each with how long that was; less
+than 10 seconds is left out. A job is known only once a runner took it, so more may stand behind a pipeline that still
+runs.
 
 ### The load of a server
 

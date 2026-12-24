@@ -43,7 +43,7 @@ func (p *Pipeline) result() string {
 
 // Tell adds what GitLab says to what the runners logged.
 func (p *Pipeline) Tell(i gitlab.Info) {
-	p.Source, p.Ref, p.SHA, p.Title, p.MR = i.Source, i.Ref, i.SHA, i.Title, i.MR
+	p.Source, p.Ref, p.SHA, p.Title, p.MR, p.By = i.Source, i.Ref, i.SHA, i.Title, i.MR, i.By
 	for k := range p.Jobs {
 		if g, ok := i.Jobs[p.Jobs[k].ID]; ok {
 			p.Jobs[k].Name, p.Jobs[k].Stage, p.Jobs[k].Allowed = g.Name, g.Stage, g.Allowed
@@ -187,7 +187,6 @@ func (c *Change) finish() {
 // waited is how long at least one of the pipelines stood in line with nothing of its own running. All.WaitS is less:
 // it takes a wait for nothing while another pipeline of the change runs.
 func waited(ps []Pipeline) float64 {
-	type stretch struct{ from, to time.Time }
 	var in []stretch
 	for _, p := range ps {
 		at := p.Start
@@ -199,19 +198,7 @@ func waited(ps []Pipeline) float64 {
 			at = end
 		}
 	}
-	sort.Slice(in, func(i, j int) bool { return in[i].from.Before(in[j].from) })
-	var sum time.Duration
-	var upto time.Time
-	for _, s := range in {
-		if s.from.Before(upto) {
-			s.from = upto
-		}
-		if s.to.After(s.from) {
-			sum += s.to.Sub(s.from)
-			upto = s.to
-		}
-	}
-	return sum.Seconds()
+	return seconds(union(in))
 }
 
 // twice finds pipelines that ran the same jobs on the same commit while the other was still going. A pipeline started

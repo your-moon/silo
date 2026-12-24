@@ -81,6 +81,7 @@ type Pipeline struct {
 
 	// What only GitLab knows; empty until it was asked.
 	Source, Ref, SHA, Title string
+	By                      string // who started it
 	MR                      *gitlab.MR
 	Next                    *gitlab.Job // while InLine: the job no runner took yet
 }

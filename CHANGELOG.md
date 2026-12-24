@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file. The format is b
 - `silo serve --gitlab-token-file`: with a read-only GitLab token (`read_api`) the pipelines of one merge request, and
   the one after its merge, are one line under its title, with branch, job names and the result GitLab gives. A commit
   that ran in two pipelines at the same time is named, with the slot time the copies took.
+- An open pipeline names who started it (with a GitLab token), the pipelines that were ahead of it in line and the ones
+  that waited behind it, each with its title and how long.
 - The app has a design of its own. Pipelines says in one line whether a job would start now and lists one plain line per
   change; the reason, who was ahead and the server's load open from there. The week of waiting is on Queue, and the last
   hour of every runner slot on Servers.

@@ -97,7 +97,7 @@ func (s *Server) uiPipeline(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
 	for _, p := range s.allPipelines(v) {
 		if p.ID == id {
-			writeUI(w, report.PipelineDetail(p, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.samples, s.jobName))
+			writeUI(w, report.PipelineDetail(p, v.ci, s.lives(v), s.Now(), s.gitlabURL(), s.samples, s.told))
 			return
 		}
 	}
@@ -108,7 +108,7 @@ func (s *Server) uiPipeline(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiServers(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
 	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
-	writeUI(w, report.Servers(v.ci, s.lives(v), s.Now(), s.gitlabURL(), r.URL.Query().Get("host"), hours, s.samples, s.jobName))
+	writeUI(w, report.Servers(v.ci, s.lives(v), s.Now(), s.gitlabURL(), r.URL.Query().Get("host"), hours, s.samples, s.told))
 }
 
 func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {

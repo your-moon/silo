@@ -55,7 +55,7 @@ type pipelineView struct {
 	Link, Project               string
 	Status                      string
 	WaitKnown, Running          bool
-	Source, Branch, SHA         string // from GitLab
+	Source, Branch, SHA, By     string // from GitLab
 	Next                        *nextView
 	Start, End                  time.Time
 	ActiveS, RunS, WaitS, IdleS float64
@@ -244,7 +244,7 @@ func changeOf(c ci.Change, gitlab string) changeView {
 
 func pipelineOf(p ci.Pipeline, gitlab string) pipelineView {
 	v := pipelineView{ID: p.ID, Link: gitlabPath(gitlab, p.Project, "pipelines", p.ID), Project: p.Project, Status: p.Status, Running: p.Running, WaitKnown: p.WaitKnown,
-		Source: p.Source, Branch: p.Branch(), SHA: p.SHA,
+		Source: p.Source, Branch: p.Branch(), SHA: p.SHA, By: p.By,
 		Start: p.Start, End: p.End, ActiveS: p.ActiveS(), RunS: p.RunS, WaitS: p.WaitS, IdleS: p.IdleS, Segs: p.Segs, Why: p.Why, WaitedFor: p.WaitedFor}
 	if p.Next != nil {
 		v.Next = &nextView{p.Next.Name, p.Next.Tags}

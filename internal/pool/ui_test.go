@@ -127,6 +127,9 @@ func TestPipelinesOfAMergeRequestAreOneChange(t *testing.T) {
 	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answers := map[string]string{
 			"/api/v4/projects/7/pipelines/50":                          `{"source":"merge_request_event","ref":"refs/merge-requests/12/head","sha":"aaaaaaaa","status":"success"}`,
+			"/api/v4/projects/8/pipelines/90":                          `{"source":"merge_request_event","ref":"refs/merge-requests/3/head","sha":"bbb","status":"success","user":{"name":"Ana Example"}}`,
+			"/api/v4/projects/8/pipelines/90/jobs":                     `[{"id":9,"name":"build","commit":{"title":"wip"}}]`,
+			"/api/v4/projects/8/merge_requests/3":                      `{"iid":3,"title":"Faster search","source_branch":"search"}`,
 			"/api/v4/projects/7/pipelines/50/jobs":                     `[{"id":1,"name":"unit-tests"}]`,
 			"/api/v4/projects/7/pipelines/51":                          `{"source":"push","ref":"main","sha":"mmm","status":"success"}`,
 			"/api/v4/projects/7/pipelines/51/jobs":                     `[{"id":2,"name":"deploy"}]`,
@@ -148,20 +151,25 @@ func TestPipelinesOfAMergeRequestAreOneChange(t *testing.T) {
 		return jobs.Job{ID: id, PipelineID: pipeline, ProjectID: 7, Project: "acme/api", Status: "success", RunnerName: "big", DurationS: 60, QueueKnown: true, QueueS: 30,
 			Time: now.Add(-time.Duration(endMin * float64(time.Minute)))}
 	}
-	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) { s.Jobs = []jobs.Job{job(1, 50, 10), job(2, 51, 5)} }))
+	other := job(9, 90, 6) // ended as the deploy job started
+	other.ProjectID, other.Project = 8, "acme/web"
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) { s.Jobs = []jobs.Job{job(1, 50, 10), job(2, 51, 5), other} }))
 	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
 	if err := srv.GitLab.Round(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	srv.gen.Add(1)
-	for _, q := range []string{"", "?q=login-error", "?q=!12", "?q=unit-tests", "?q=on+top"} {
+	for _, q := range []string{"?q=acme/api", "?q=login-error", "?q=!12", "?q=unit-tests", "?q=on+top"} {
 		_, body := get(t, ts, "/api/v1/ui/pipelines"+q)
-		if !strings.Contains(body, `"Matching":1,"Total":1,"Pipelines":2`) || !strings.Contains(body, `"Title":"Login error on top"`) || !strings.Contains(body, `"Name":"unit-tests"`) {
+		if !strings.Contains(body, `"Matching":1,"Total":2,"Pipelines":3`) || !strings.Contains(body, `"Title":"Login error on top"`) || !strings.Contains(body, `"Name":"unit-tests"`) {
 			t.Errorf("%q: %.900s", q, body)
 		}
 		if strings.Contains(body, "gl-s3cret") {
 			t.Fatal("the token is on the page")
 		}
+	}
+	if _, body := get(t, ts, "/api/v1/ui/pipelines/51"); !strings.Contains(body, `"Behind":[]`) || !strings.Contains(body, `"Ahead":[{"PipelineID":90,"Project":"acme/web","Title":"Faster search","By":"Ana Example","MR":3,"Jobs":1,"S":30}]`) {
+		t.Errorf("who was ahead: %.1500s", body)
 	}
 	if _, body := get(t, ts, "/api/v1/ui/servers"); !strings.Contains(body, `"Name":"deploy"`) {
 		t.Errorf("the slots name the jobs: %.900s", body)
