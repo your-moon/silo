@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -370,5 +371,48 @@ func TestSparesOfTwoTemplatesStayWithinMaxLeases(t *testing.T) {
 	}
 	if total > 3 {
 		t.Fatalf("leases and spares together are %d, max_leases is 3", total)
+	}
+}
+
+// heldRename takes the manager's lock when a spare is renamed and gives it back 100 ms later, so the lease cannot
+// give its names back in between. early is set when the background work starts without waiting for that.
+type heldRename struct {
+	*fakeEngine
+	m     *Manager
+	early atomic.Bool
+}
+
+func (e *heldRename) Rename(ctx context.Context, from, to, comment string) error {
+	err := e.fakeEngine.Rename(ctx, from, to, comment)
+	e.m.mu.Lock()
+	time.AfterFunc(100*time.Millisecond, e.m.mu.Unlock)
+	return err
+}
+
+func (e *heldRename) SetComment(ctx context.Context, name, comment string) error {
+	if e.m.mu.TryLock() {
+		e.m.mu.Unlock()
+	} else {
+		e.early.Store(true)
+	}
+	return e.fakeEngine.SetComment(ctx, name, comment)
+}
+
+// The refill counts reserved names as databases still being made. A lease must give its own back first, or the
+// spare it has just renamed is counted once more and, near max_leases, none is made in its place.
+func TestLeaseGivesItsNamesBackBeforeTheRefillStarts(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, withSpares)
+	ctx := context.Background()
+	mustBuild(t, m, leaseReq("a"))
+	m.WaitIdle()
+	e := &heldRename{fakeEngine: f, m: m}
+	m.Eng = e
+	if res, err := m.Lease(ctx, leaseReq("b")); err != nil || !res.Spare {
+		t.Fatalf("want the spare: %+v %v", res, err)
+	}
+	m.WaitIdle()
+	if e.early.Load() {
+		t.Fatal("the refill started while the lease still held its names")
 	}
 }

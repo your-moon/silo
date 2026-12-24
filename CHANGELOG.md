@@ -58,6 +58,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- A template could be left without its ready copy when the leases were near `max_leases`: right after a lease the
+  refill sometimes still counted the copy just handed out as one being made.
 - A canceled job no longer counts as failed.
 - A host whose `silo` user may not read the runner journal looked like one without jobs: with `-o json` `journalctl`
   prints no hint. The scan now says so again.
