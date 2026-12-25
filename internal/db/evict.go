@@ -13,7 +13,7 @@ type EvictInput struct {
 	Templates    []Row // rows with Meta.Kind == "template"
 	RAMCap       int64 // the tmpfs size
 	RAMUsed      int64 // bytes of every silo database (templates, leases, builds)
-	MaxTemplates int
+	MaxTemplates int   // 0 or less = no count limit, only RAM evicts
 	Now          time.Time
 	Protect      time.Duration // a template used or built this recently is never taken
 }
@@ -31,7 +31,7 @@ const DefaultProtect = 2 * time.Minute
 // ChooseEvictions names the templates to drop, in order. The ranking is Silo's own (plan.Rank: orphans
 // first, then idle time per unit of refill cost, a template being an item of kind db-template whose refill
 // cost is the same for all), so the idlest template goes first. Two things make it evict: more templates than
-// max_templates (as many as the excess), and RAM above HighWater (until the bytes of LowWater are free).
+// max_templates (as many as the excess; no such limit when it is 0 or less), and RAM above HighWater (until the bytes of LowWater are free).
 func ChooseEvictions(in EvictInput) []string {
 	var cands []plan.Candidate
 	for _, r := range in.Templates {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -114,7 +115,9 @@ func cmdApply(args []string) error {
 // looked at and what came of it, not only when something was deleted.
 func runApply(o applyOpts, e applyEnv) (err error) {
 	var chk *scan.LastCheck
+	var service []string // mounts that hold only shared services: not apply's to keep above a reserve
 	record := func(result, detail string, disks []scan.Disk, hs map[string]plan.Headroom) {
+		disks = slices.DeleteFunc(slices.Clone(disks), func(d scan.Disk) bool { return slices.Contains(service, d.Mount) })
 		chk = &scan.LastCheck{Time: e.now().UTC(), Result: result, Detail: detail,
 			Disks: scan.CheckDisks(disks, func(d scan.Disk) int64 { return hs[d.Mount].Keep })}
 	}
@@ -160,11 +163,12 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 	// disk's burst). When every disk keeps its headroom there is nothing to do.
 	if first, err := store.ReadNewest(); err == nil {
 		disks, _ := e.refreshDisks(first.Disks)
+		service = plan.ServiceOnlyMounts(first)
 		lastDisks, lastHS = disks, plan.HeadroomsWith(cfg, disks, growth)
-		if line, need := headroomLine(cfg, disks, o.target, growth); !need {
+		if line, need := headroomLine(cfg, disks, o.target, growth, service...); !need {
 			fmt.Fprintln(out, line)
-			record(scan.CheckOK, "", disks, lastHS)
-			prewarmStep(o, e, disks, lastHS)
+			record(scan.CheckOK, serviceShort(disks, lastHS, o.target, service), disks, lastHS)
+			prewarmStep(o, e, disks, lastHS, service)
 			return nil
 		}
 	}
@@ -182,13 +186,14 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 		return err
 	}
 	snap.Disks, _ = e.refreshDisks(snap.Disks) // free space as of now, not as of the scan
+	service = plan.ServiceOnlyMounts(snap)
 	hs := plan.HeadroomsWith(cfg, snap.Disks, growth)
 	lastDisks, lastHS = snap.Disks, hs
-	line, need := headroomLine(cfg, snap.Disks, o.target, growth)
+	line, need := headroomLine(cfg, snap.Disks, o.target, growth, service...)
 	fmt.Fprintln(out, line)
 	if !need {
-		record(scan.CheckOK, "", snap.Disks, hs)
-		prewarmStep(o, e, snap.Disks, hs)
+		record(scan.CheckOK, serviceShort(snap.Disks, hs, o.target, service), snap.Disks, hs)
+		prewarmStep(o, e, snap.Disks, hs, service)
 		return nil
 	}
 	pol := apply.NewPolicy(cfg, badRoots)
@@ -226,7 +231,7 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 	if err != nil {
 		return err
 	}
-	if line, need := headroomLine(cfg, fresh.Disks, o.target, growth); !need {
+	if line, need := headroomLine(cfg, fresh.Disks, o.target, growth, service...); !need {
 		fmt.Fprintln(out, "after the re-check:", line)
 		record(scan.CheckOK, "above its reserve again at the re-check", fresh.Disks, plan.HeadroomsWith(cfg, fresh.Disks, growth))
 		return nil
@@ -307,7 +312,7 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 	}
 	var short []string
 	for _, d := range p.Disks {
-		if d.Need <= 0 {
+		if d.Need <= 0 || d.ServiceOnly {
 			continue
 		}
 		if !d.Reachable {
@@ -332,16 +337,17 @@ func runApply(o applyOpts, e applyEnv) (err error) {
 	return nil
 }
 
-// prewarmStep pulls at most one missing base image when the host is idle (every disk above its headroom plus
-// the margin, I/O pressure low). It runs only at the end of a cycle that found nothing to evict. In observe
-// mode or a dry run it says what it would pull. A pull never fails the cycle: it is logged and recorded.
-func prewarmStep(o applyOpts, e applyEnv, disks []scan.Disk, hs map[string]plan.Headroom) {
+// prewarmStep pulls at most one missing base image when the host is idle (every disk but the service-only ones
+// above its headroom plus the margin, I/O pressure low). It runs only at the end of a cycle that found nothing to
+// evict. In observe mode or a dry run it says what it would pull. A pull never fails the cycle: it is logged and
+// recorded.
+func prewarmStep(o applyOpts, e applyEnv, disks []scan.Disk, hs map[string]plan.Headroom, service []string) {
 	if e.images == nil || len(e.cfg.Prewarm.Images) == 0 {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	d := prewarm.Next(prewarm.Input{Cfg: e.cfg, Disks: disks, Headrooms: hs, Pressure: e.pressure,
+	d := prewarm.Next(prewarm.Input{Cfg: e.cfg, Disks: disks, Headrooms: hs, ServiceOnly: service, Pressure: e.pressure,
 		Present: func(ref string) (bool, error) { return e.images.Present(ctx, ref) }})
 	if d.Image == "" {
 		fmt.Fprintln(e.out, d.Why)
@@ -372,15 +378,20 @@ func prewarmStep(o applyOpts, e applyEnv, disks []scan.Disk, hs map[string]plan.
 }
 
 // headroomLine is the one log line of a run: each disk's free space against
-// the headroom it keeps. need is true when any disk is below it (or above the cap).
-func headroomLine(cfg *config.Config, disks []scan.Disk, capPct float64, growth map[string]topo.GrowthInfo) (line string, need bool) {
+// the headroom it keeps. need is true when any disk is below it (or above the cap), except the service-only
+// mounts: those are left to the service's own cleanup.
+func headroomLine(cfg *config.Config, disks []scan.Disk, capPct float64, growth map[string]topo.GrowthInfo, serviceOnly ...string) (line string, need bool) {
 	var parts []string
 	hs := plan.HeadroomsWith(cfg, disks, growth)
 	for _, d := range disks {
 		h := hs[d.Mount]
 		state := "ok"
 		if plan.NeedBytes(d, &h, capPct) > 0 {
-			state, need = "BELOW", true
+			if slices.Contains(serviceOnly, d.Mount) {
+				state = "below, left to the service that owns it"
+			} else {
+				state, need = "BELOW", true
+			}
 		}
 		why := fmt.Sprintf("burst %s", units.Human(h.Burst))
 		if h.Guest > 0 {
@@ -395,6 +406,18 @@ func headroomLine(cfg *config.Config, disks []scan.Disk, capPct float64, growth 
 		return strings.Join(parts, "; "), true
 	}
 	return strings.Join(parts, "; ") + "; nothing to do", false
+}
+
+// serviceShort is the note a good check keeps about the service-only mounts that are below their reserve.
+func serviceShort(disks []scan.Disk, hs map[string]plan.Headroom, capPct float64, service []string) string {
+	var out []string
+	for _, d := range disks {
+		h := hs[d.Mount]
+		if slices.Contains(service, d.Mount) && plan.NeedBytes(d, &h, capPct) > 0 {
+			out = append(out, fmt.Sprintf("%s has %s free and holds only a shared service: left to its own cleanup", d.Mount, units.Human(d.Free)))
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // printPolicySkips lists what the plan would have picked but apply may never

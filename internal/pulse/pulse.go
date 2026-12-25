@@ -14,6 +14,7 @@ import (
 
 	"github.com/your-moon/silo/internal/jobs"
 	"github.com/your-moon/silo/internal/load"
+	"github.com/your-moon/silo/internal/scan"
 )
 
 const (
@@ -33,6 +34,8 @@ type Live struct {
 	Running  []jobs.Taken `json:"running,omitempty"`
 	JobsNote string       `json:"jobs_note,omitempty"` // why Running is not known
 	LoadNote string       `json:"load_note,omitempty"` // why Last is not known
+
+	DB *scan.DBStatus `json:"db,omitempty"` // what silo db serve last wrote, nil where it does not run
 }
 
 // Message is what a host sends to its pool server.
@@ -49,9 +52,10 @@ type reading struct {
 	Procs    load.Procs    `json:"procs"`
 }
 
-// Take reads the journal and the kernel's counters once and records both in dir.
+// Take reads the journal and the kernel's counters once and records both in dir, the host's state directory, with
+// the status the database daemon last left there.
 func Take(ctx context.Context, dir, root string, src jobs.Source, now time.Time) (Message, error) {
-	m := Message{Live: Live{Time: now.UTC()}}
+	m := Message{Live: Live{Time: now.UTC(), DB: scan.ReadDBStatus(dir)}}
 	c, facts, lerr := load.Read(root, now) // first: a long read of the journal must not count into the interval
 	res, err := jobs.Store{Dir: dir}.Collect(ctx, src, now)
 	if err != nil {

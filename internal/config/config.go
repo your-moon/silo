@@ -728,7 +728,7 @@ type Databases struct {
 type PostgresDB struct {
 	Image        string `yaml:"image"`         // default postgres:18 (templates use STRATEGY FILE_COPY, which needs 15+)
 	TmpfsSize    string `yaml:"tmpfs_size"`    // RAM cap of the data directory, default 4GiB
-	MaxTemplates int    `yaml:"max_templates"` // default 8: the idlest template goes first when more exist
+	MaxTemplates int    `yaml:"max_templates"` // default 64: the idlest template goes first when more exist; -1 = no count limit, only RAM evicts
 	MaxLeases    int    `yaml:"max_leases"`    // default 32 live leases per host
 	Port         int    `yaml:"port"`          // host port on 127.0.0.1 and the docker bridge, default 54329
 }
@@ -737,7 +737,7 @@ type PostgresDB struct {
 const (
 	DefaultPGImage        = "postgres:18"
 	DefaultPGTmpfs        = 4 << 30
-	DefaultPGMaxTemplates = 8
+	DefaultPGMaxTemplates = 64 // a guard against thousands of small ones: RAM is the limit that should bind
 	DefaultPGMaxLeases    = 32
 	DefaultPGPort         = 54329
 )
@@ -746,7 +746,7 @@ const (
 type PGSettings struct {
 	Image        string
 	TmpfsBytes   int64
-	MaxTemplates int
+	MaxTemplates int // -1 = no count limit
 	MaxLeases    int
 	Port         int
 }
@@ -773,6 +773,10 @@ func (c *Config) PostgresOrDefault() (PGSettings, error) {
 		in   int
 		out  *int
 	}{{"max_templates", p.MaxTemplates, &s.MaxTemplates}, {"max_leases", p.MaxLeases, &s.MaxLeases}, {"port", p.Port, &s.Port}} {
+		if f.in == -1 && f.name == "max_templates" {
+			*f.out = -1
+			continue
+		}
 		if f.in < 0 {
 			return s, fmt.Errorf("databases.postgres.%s: %d is negative", f.name, f.in)
 		}

@@ -14,7 +14,8 @@ import (
 	"github.com/your-moon/silo/internal/push"
 )
 
-// cmdPulse records the running CI jobs and the load of the last minute, and sends them to the pool server.
+// cmdPulse records the running CI jobs, the load of the last minute and the state of the warm databases, and sends
+// them to the pool server.
 func cmdPulse(args []string) error {
 	var c common
 	fs := flag.NewFlagSet("pulse", flag.ExitOnError)

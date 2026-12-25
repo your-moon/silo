@@ -160,3 +160,84 @@ func TestAHostsTokenPulsesOnlyForItself(t *testing.T) {
 		}
 	}
 }
+
+func TestThePulsesDatabaseStatusWinsWhenItIsFresher(t *testing.T) {
+	s, _ := newServer(t)
+	dir := filepath.Join(s.Data, "ci-1")
+	db := func(age time.Duration, hits int) *scan.DBStatus {
+		return &scan.DBStatus{Time: now.Add(-age), Running: true, Hits: hits}
+	}
+	for _, c := range []struct {
+		name        string
+		snap, pulse *scan.DBStatus
+		want        int // Hits of the status in use, -1 = none
+	}{
+		{"fresher", db(12*time.Minute, 1), db(time.Minute, 2), 2},
+		{"older, the scan came after it", db(time.Minute, 1), db(12*time.Minute, 2), 1},
+		{"the same", db(time.Minute, 1), db(time.Minute, 2), 1},
+		{"from an older agent", db(12*time.Minute, 1), nil, 1},
+		{"the daemon started after the scan", nil, db(time.Minute, 2), 2},
+		{"no daemon", nil, nil, -1},
+	} {
+		if err := pulse.Save(dir, pulse.Live{Time: now, DB: c.pulse}); err != nil {
+			t.Fatal(err)
+		}
+		sn := &scan.Snapshot{Host: "ci-1", Time: now.Add(-12 * time.Minute), DB: c.snap}
+		got := -1
+		h := s.ciData("ci-1", sn)
+		if h.Snap.DB != nil {
+			got = h.Snap.DB.Hits
+		}
+		if got != c.want || !h.Snap.Time.Equal(sn.Time) {
+			t.Errorf("%s: hits %d, want %d", c.name, got, c.want)
+		}
+		if sn.DB != c.snap {
+			t.Errorf("%s: the stored snapshot was changed", c.name)
+		}
+	}
+	if h := s.ciData("ci-1", nil); h.Snap != nil {
+		t.Error("a host without a snapshot got one")
+	}
+}
+
+// Over HTTP: ten minutes after a scan the page is calm while the daemon reports, and red once the pulses say it stopped.
+func TestTheCachesPageFollowsThePulsesDatabaseStatus(t *testing.T) {
+	s, ts := newServer(t)
+	clock := now.Add(-12 * time.Minute)
+	s.Now = func() time.Time { return clock }
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", 12*time.Minute, func(sn *scan.Snapshot) {
+		sn.DB = &scan.DBStatus{Time: now.Add(-12*time.Minute - 20*time.Second), Running: true}
+	}))
+	clock = now
+	bad := func() bool {
+		t.Helper()
+		var pg struct{ DBs []struct{ Bad bool } }
+		code, body := get(t, ts, "/api/v1/ui/caches")
+		if err := json.Unmarshal([]byte(body), &pg); code != 200 || err != nil || len(pg.DBs) != 1 {
+			t.Fatalf("%d %v %.300s", code, err, body)
+		}
+		return pg.DBs[0].Bad
+	}
+	if bad() {
+		t.Error("the status is as old as the scan, not the daemon silent")
+	}
+	for _, c := range []struct {
+		age  time.Duration
+		want bool
+	}{{time.Minute, false}, {8 * time.Minute, true}} {
+		m := pulseOf("ci-1")
+		m.Live.DB = &scan.DBStatus{Time: now.Add(-c.age), Running: true}
+		b, _ := json.Marshal(m)
+		req, _ := http.NewRequest("POST", ts.URL+"/api/v1/pulse", strings.NewReader(string(b)))
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != 204 {
+			t.Fatalf("%v %v", resp, err)
+		}
+		resp.Body.Close()
+		os.Chtimes(filepath.Join(s.Data, "ci-1", pulse.LiveFile), now, now) // the server's clock is faked, the file's is not
+		if got := bad(); got != c.want {
+			t.Errorf("status %s old: bad %v", c.age, got)
+		}
+	}
+}

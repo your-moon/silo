@@ -99,3 +99,21 @@ func TestQueryAndStreamError(t *testing.T) {
 		t.Errorf("a failed pull is a 200 with an error message: %v", err)
 	}
 }
+
+// A full mount that holds only a shared service is not where images go: it holds up nothing, the others still do.
+func TestNextIgnoresServiceOnlyMounts(t *testing.T) {
+	i := in(100*gib, 1, nil)
+	i.Disks = append([]scan.Disk{{Mount: "/var/kvm/buildkit", Free: 11 * gib}}, i.Disks...)
+	i.Headrooms["/var/kvm/buildkit"] = plan.Headroom{Keep: 13 * gib, Hysteresis: 5 * gib}
+	if d := Next(i); d.Image != "" || !strings.Contains(d.Why, "/var/kvm/buildkit") {
+		t.Fatalf("an ordinary mount must hold the pull up: %+v", d)
+	}
+	i.ServiceOnly = []string{"/var/kvm/buildkit"}
+	if d := Next(i); d.Image == "" {
+		t.Fatalf("%+v", d)
+	}
+	i.Disks[1].Free = 10 * gib
+	if d := Next(i); d.Image != "" || !strings.Contains(d.Why, "/ has") {
+		t.Fatalf("the ordinary disk still counts: %+v", d)
+	}
+}

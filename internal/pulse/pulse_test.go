@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/your-moon/silo/internal/scan"
 )
 
 func TestTwoPulsesMakeASample(t *testing.T) {
@@ -42,5 +44,23 @@ func TestTwoPulsesMakeASample(t *testing.T) {
 	m, err = Take(context.Background(), dir, t.TempDir(), src, now.Add(2*time.Minute))
 	if err != nil || m.Live.LoadNote == "" || len(m.Live.Running) != 1 {
 		t.Fatalf("%+v %v", m, err)
+	}
+}
+
+func TestAPulseCarriesTheDatabaseStatus(t *testing.T) {
+	dir, now := t.TempDir(), time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	src := func(context.Context, []string) ([]byte, string, error) { return nil, "", nil }
+	if m, err := Take(context.Background(), dir, t.TempDir(), src, now); err != nil || m.Live.DB != nil {
+		t.Fatalf("a host without the daemon: %+v %v", m.Live.DB, err)
+	}
+	if err := scan.WriteDBStatus(dir, &scan.DBStatus{Time: now, Running: true, Hits: 3}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Take(context.Background(), dir, t.TempDir(), src, now.Add(time.Minute))
+	if err != nil || m.Live.DB == nil || m.Live.DB.Hits != 3 || !m.Live.DB.Time.Equal(now) {
+		t.Fatalf("%+v %v", m.Live.DB, err)
+	}
+	if l, _, ok := Read(dir); !ok || l.DB == nil || l.DB.Hits != 3 {
+		t.Fatalf("the live file: %+v", l.DB)
 	}
 }

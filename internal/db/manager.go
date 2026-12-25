@@ -65,7 +65,7 @@ type Sink interface {
 type Settings struct {
 	Image        string
 	TmpfsBytes   int64
-	MaxTemplates int
+	MaxTemplates int // 0 or less = no count limit, only RAM evicts
 	MaxLeases    int
 	DefaultTTL   time.Duration // default 2h
 	MaxTTL       time.Duration // default 24h

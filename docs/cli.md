@@ -38,9 +38,10 @@ three digits, and says so.
 ### `silo pulse`
 
 Records what a scan is too slow for, in some milliseconds: the CI jobs running now, the average CPU, memory and
-pressure since the pulse before (kept 8 days in `load/` of the state directory), and which programs used the CPU.
-`silo-pulse.timer` runs it every minute. With `--server` (or `--push`) and `--token-file` it sends them to the pool
-server; a server from before this command is left alone. Needs the `systemd-journal` group and no other privilege.
+pressure since the pulse before (kept 8 days in `load/` of the state directory), which programs used the CPU,
+and the status `silo db serve` last wrote. `silo-pulse.timer` runs it every minute. With `--server` (or `--push`)
+and `--token-file` it sends them to the pool server; a server from before this command is left alone. Needs the
+`systemd-journal` group and no other privilege.
 
 | flag | default | meaning |
 | --- | --- | --- |
@@ -241,13 +242,17 @@ open to local compilation if the server is unreachable). See [build-cache.md](bu
 
 ### `silo wait-io`
 
-Fail-open PSI I/O pressure gate for CI jobs. Reads `/proc/pressure/io` and waits while the chosen `avg10` metric
-stays at or above `--threshold`, up to `--timeout`. Always exits 0 once the timeout expires or when PSI is unavailable.
+Fail-open PSI pressure gate for CI jobs. Reads `/proc/pressure/io` and waits while the chosen `avg10` metric stays
+at or above `--threshold`, up to `--timeout`. `--max-cpu-psi` and `--max-mem-psi` add the CPU and memory pressure to
+the gate: the job then starts once every one of them is below its limit in the same reading. Always exits 0, also
+once the timeout expires; a pressure the kernel does not report holds nothing up.
 
 | flag | default | meaning |
 | --- | --- | --- |
 | `--threshold PCT` | `20` | Wait while `avg10` is at or above this percentage. |
 | `--metric full\|some` | `full` | Which `/proc/pressure/io` line to gate on (`full` or `some`). |
+| `--max-cpu-psi PCT` | `0` (off) | Also wait while the `some avg10` of `/proc/pressure/cpu` is at or above this percentage. |
+| `--max-mem-psi PCT` | `0` (off) | Also wait while the `some avg10` of `/proc/pressure/memory` is at or above this percentage. |
 | `--timeout DUR` | `60s` | Maximum wait before proceeding anyway. |
 | `--poll DUR` | `1s` | Polling interval while waiting. |
 | `--quiet` | off | Suppress stderr wait and resume messages. |

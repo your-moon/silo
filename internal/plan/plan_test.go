@@ -397,3 +397,35 @@ func TestVetoProtectsInsteadOfPicking(t *testing.T) {
 		t.Fatalf("protected %+v", dp.Protected)
 	}
 }
+
+func TestServiceOnlyMount(t *testing.T) {
+	at := func(name, mount, service string) scan.Item {
+		it := item(name, 5, 24*30)
+		it.Mount, it.Service = mount, service
+		return it
+	}
+	s := &scan.Snapshot{Time: now, Disks: []scan.Disk{disk(90, 100), disk(90, 100), disk(90, 100), disk(90, 100)}, Items: []scan.Item{
+		at("img", "/", ""), at("mirror", "/", "registry-mirror"), // a service next to ordinary caches
+		at("buildkit", "/kvm/buildkit", "buildkit"), at("athens", "/kvm/buildkit", "athens"),
+		at("cache", "/data", ""), at("nowhere", "", "")}}
+	for i, m := range []string{"/", "/kvm/buildkit", "/data", "/empty"} {
+		s.Disks[i].Mount = m
+	}
+	want := map[string]bool{"/": false, "/kvm/buildkit": true, "/data": false, "/empty": false, "/unknown": false}
+	for m, w := range want {
+		if got := IsServiceOnlyMount(s, m); got != w {
+			t.Errorf("%s: %v", m, got)
+		}
+	}
+	if got := ServiceOnlyMounts(s); len(got) != 1 || got[0] != "/kvm/buildkit" {
+		t.Errorf("%v", got)
+	}
+	for _, d := range Build(s, opts(75)).Disks {
+		if d.ServiceOnly != want[d.Disk.Mount] {
+			t.Errorf("plan of %s: ServiceOnly %v", d.Disk.Mount, d.ServiceOnly)
+		}
+		if d.ServiceOnly && (len(d.Picked) != 0 || !d.Over || d.Reachable) {
+			t.Errorf("the plan still says how the disk is, and picks nothing: %+v", d)
+		}
+	}
+}

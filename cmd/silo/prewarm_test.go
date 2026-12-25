@@ -106,3 +106,27 @@ func TestApplyPrewarmFailureIsRecordedAndDoesNotFailTheCycle(t *testing.T) {
 		t.Fatalf("check %+v", lc)
 	}
 }
+
+func TestApplyPrewarmsPastAFullServiceOnlyMount(t *testing.T) {
+	yes := applyOpts{yes: true, recent: 2 * time.Hour, maxDelete: 50 * gibBytes}
+	for _, c := range []struct {
+		name  string
+		free  int64
+		other bool
+		want  int
+	}{
+		{"only a service on the full mount", 80 * gibBytes, false, 1},
+		{"an ordinary cache there too", 80 * gibBytes, true, 0},
+		{"the ordinary disk inside its margin", 12 * gibBytes, false, 0},
+	} {
+		imgs := &fakeImages{have: map[string]bool{}}
+		r := prewarmRig(t, "auto", c.free, imgs)
+		addServiceMount(r, c.other)
+		if err := runApply(yes, r.env); err != nil {
+			t.Fatal(err)
+		}
+		if len(imgs.pulled) != c.want {
+			t.Errorf("%s: pulled %v\n%s", c.name, imgs.pulled, r.env.out)
+		}
+	}
+}

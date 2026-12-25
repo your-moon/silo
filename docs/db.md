@@ -92,7 +92,7 @@ databases:
   postgres:
     image: postgres:18      # 15 or newer
     tmpfs_size: 4GiB        # RAM cap of the data directory
-    max_templates: 8
+    max_templates: 64       # -1: no limit, only RAM evicts
     max_leases: 32          # live leases per host
     port: 54329             # on 127.0.0.1 and the bridge
 ```
@@ -101,11 +101,12 @@ databases:
   2 hours, at most 24): the daemon sweeps every minute and `silo apply --yes` sweeps too.
 - Templates are cache items of kind `db-template` (owner = the project that built them, size from
   `pg_database_size`, last use = last lease). Silo's own ranking picks the victims. It evicts when there are more
-  templates than `max_templates` (the idlest go) or when RAM is above 90% of the tmpfs (until it is back to 75%). A
-  template built or leased in the last 2 minutes is never taken.
+  templates than `max_templates` (the idlest go) or when RAM is above 90% of the tmpfs (until it is back to 75%).
+  `max_templates: -1` leaves RAM as the only limit. A template built or leased in the last 2 minutes is never taken.
 - The pool page has a "Warm databases" section per host: templates, live leases with their TTL left, and the hit
-  rate with per-project copies and builds over 7 days. A daemon that has not reported for 5 minutes, or an engine
-  that does not answer, is flagged.
+  rate with per-project copies and builds over 7 days. It is as fresh as the last `silo pulse` (a minute), or as
+  the last scan on a host that sends none. A daemon that had not reported for 5 minutes by then, or an engine that
+  does not answer, is flagged.
 
 ## Deploying
 

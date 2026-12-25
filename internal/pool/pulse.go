@@ -73,13 +73,19 @@ func (s *Server) postPulse(w http.ResponseWriter, r *http.Request) {
 // pulseFresh is how old a pulse may be and still say what runs now: a few missed minutes.
 const pulseFresh = 5 * time.Minute
 
-// ciData is what one host contributes to the CI pages.
+// ciData is what one host contributes to the CI pages. The warm databases are the pulse's when it says something
+// newer than the scan did; the stored snapshot is shared with other pages, so the change goes into a copy.
 func (s *Server) ciData(host string, snap *scan.Snapshot) ci.HostData {
 	h := ci.HostData{Name: host, Snap: snap, Jobs: s.jobsOf(host)}
 	if l, at, ok := pulse.Read(filepath.Join(s.Data, host)); ok {
 		h.Pulse = at
 		if s.Now().Sub(at) < pulseFresh {
 			h.Running = l.Running
+		}
+		if snap != nil && l.DB != nil && (snap.DB == nil || l.DB.Time.After(snap.DB.Time)) {
+			cp := *snap
+			cp.DB = l.DB
+			h.Snap = &cp
 		}
 	}
 	return h

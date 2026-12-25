@@ -46,3 +46,28 @@ func TestCachesPageShowsWarmDatabases(t *testing.T) {
 		t.Errorf("%+v", pg.DBs)
 	}
 }
+
+// The snapshot is up to a scan interval old, so the status in it is too: that says nothing about the daemon.
+func TestDBViewsStaleness(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	for _, c := range []struct {
+		name                    string
+		scan, received, db, pls time.Time
+		bad                     bool
+	}{
+		{name: "scan 10 minutes ago, the daemon was fine then", scan: ago(10 * time.Minute), db: ago(10*time.Minute + 30*time.Second)},
+		{name: "scan 14 minutes ago, status exactly at the limit", scan: ago(14 * time.Minute), db: ago(19 * time.Minute)},
+		{name: "scan 2 minutes ago, the daemon was silent by then", scan: ago(2 * time.Minute), db: ago(8 * time.Minute), bad: true},
+		{name: "a long scan read the status after it began", scan: ago(14 * time.Minute), received: ago(10 * time.Minute), db: ago(11 * time.Minute), pls: ago(time.Second)},
+		{name: "pulse: a minute old", scan: ago(12 * time.Minute), db: ago(time.Minute), pls: ago(time.Second)},
+		{name: "pulse: the daemon stopped after the scan", scan: ago(12 * time.Minute), db: ago(6 * time.Minute), pls: ago(time.Second), bad: true},
+		{name: "newer than the scan, pulse time not known", scan: ago(12 * time.Minute), db: ago(6 * time.Minute), bad: true},
+		{name: "the pulses stopped, not the daemon", scan: ago(14 * time.Minute), db: ago(8 * time.Minute), pls: ago(7 * time.Minute)},
+	} {
+		h := ci.HostData{Name: "a", Pulse: c.pls, Snap: &scan.Snapshot{Time: c.scan, ReceivedAt: c.received, DB: &scan.DBStatus{Time: c.db, Running: true}}}
+		if v := dbViews([]ci.HostData{h}, now)[0]; v.Bad != c.bad || c.bad != strings.Contains(v.Note, "has not reported") {
+			t.Errorf("%s: bad %v, note %q", c.name, v.Bad, v.Note)
+		}
+	}
+}

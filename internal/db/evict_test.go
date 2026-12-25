@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -87,5 +88,24 @@ func TestChooseEvictionsProtectedTemplateStaysEvenWhenRAMIsShort(t *testing.T) {
 	got := ChooseEvictions(EvictInput{Templates: rows, RAMCap: gib, RAMUsed: gib * 95 / 100, MaxTemplates: 8, Now: now, Protect: DefaultProtect})
 	if !reflect.DeepEqual(got, []string{"tpl_000000000002"}) {
 		t.Fatalf("got %v: the fresh template must stay even though the need is not met", got)
+	}
+}
+
+func TestChooseEvictionsWithoutACountLimitGoesByRAMOnly(t *testing.T) {
+	now := newClock().Now()
+	gib := int64(1 << 30)
+	var rows []Row
+	for i := range 200 {
+		rows = append(rows, tplRow(fmt.Sprintf("tpl_%012d", i), "a", 4<<20, now.Add(-time.Duration(i+1)*time.Hour)))
+	}
+	for _, max := range []int{0, -1} {
+		in := EvictInput{Templates: rows, RAMCap: gib, RAMUsed: 800 << 20, MaxTemplates: max, Now: now, Protect: DefaultProtect}
+		if got := ChooseEvictions(in); len(got) != 0 {
+			t.Errorf("max %d: %d evicted with RAM to spare", max, len(got))
+		}
+		in.RAMUsed = gib * 95 / 100 // down to 75%: about 205 MiB, 52 templates of 4 MiB
+		if got := ChooseEvictions(in); len(got) != 52 || got[0] != "tpl_000000000199" {
+			t.Errorf("max %d: %d evicted, first %v", max, len(got), got[:min(1, len(got))])
+		}
 	}
 }

@@ -223,3 +223,69 @@ func TestApplySkipsAnItemOverMaxDelete(t *testing.T) {
 		t.Fatalf("capped run still below reserve must record below: %+v", lc)
 	}
 }
+
+// addServiceMount gives the rig a 40 GiB mount below its reserve, with only a shared service on it (or, with
+// other, an ordinary cache next to the service).
+func addServiceMount(r *applyRig, other bool) {
+	add := func(s *scan.Snapshot) *scan.Snapshot {
+		s.Disks = append(s.Disks, scan.Disk{Mount: "/var/kvm/buildkit", Size: 40 << 30, Used: 29 << 30, Free: 11 << 30})
+		s.Items = append(append([]scan.Item(nil), s.Items...), scan.Item{ID: "dir:/var/kvm/buildkit/data", Name: "buildkit", Kind: scan.KindDir, Service: "buildkit", Owner: config.ServiceOwner,
+			Path: "/var/kvm/buildkit/data", Size: 28 << 30, LastUsed: applyAt.Add(-time.Hour), Mount: "/var/kvm/buildkit"})
+		if other {
+			s.Items = append(s.Items, scan.Item{ID: "dir:/var/kvm/buildkit/x", Name: "x", Kind: scan.KindDir, Owner: "o", Path: "/var/kvm/buildkit/x", Size: 1 << 30,
+				LastUsed: applyAt.Add(-time.Hour), Mount: "/var/kvm/buildkit"})
+		}
+		return s
+	}
+	r.env.cfg.Disks = append(r.env.cfg.Disks, config.Disk{Mount: "/var/kvm/buildkit", MinFree: "13GiB", Bytes: 13 << 30})
+	r.env.refreshDisks = func(d []scan.Disk) ([]scan.Disk, []string) {
+		out := append([]scan.Disk(nil), d...)
+		for i := range out {
+			if out[i].Mount == "/mnt/x" {
+				out[i].Free = r.free
+			}
+		}
+		return out, nil
+	}
+	r.env.rescan = func(context.Context, map[string]bool, []*scan.Snapshot) (*scan.Snapshot, error) {
+		return add(r.snapshot()), nil
+	}
+	if err := r.env.store.Save(add(r.snapshot())); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestApplyLeavesAServiceOnlyMountToItsService(t *testing.T) {
+	yes := applyOpts{yes: true, recent: 2 * time.Hour, maxDelete: 50 * gibBytes}
+	for _, c := range []struct {
+		name  string
+		free  int64 // of the ordinary disk, which keeps 10 GiB
+		other bool
+		size  int64 // of the evictable directory there
+		want  string
+		note  string
+	}{
+		{"nothing else is short", 50 * gibBytes, false, 20 << 30, scan.CheckOK, "/var/kvm/buildkit has 11.0 GiB free and holds only a shared service"},
+		{"the ordinary disk is short and is cleaned", 5 * gibBytes, false, 20 << 30, scan.CheckEvicted, "1 done"},
+		{"the ordinary disk stays short", 5 * gibBytes, false, 1 << 30, scan.CheckBelow, "/mnt/x still"},
+		{"a mount with an ordinary cache next to the service", 50 * gibBytes, true, 20 << 30, scan.CheckBelow, "nothing apply may evict"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, "auto", c.free, func(r *applyRig) { r.items[0].Size = c.size })
+			addServiceMount(r, c.other)
+			if err := runApply(yes, r.env); err != nil {
+				t.Fatal(err)
+			}
+			lc := r.check()
+			if lc.Result != c.want || !strings.Contains(lc.Detail, c.note) {
+				t.Fatalf("%+v\n%s", lc, r.env.out)
+			}
+			if c.want != scan.CheckOK && !c.other && strings.Contains(lc.Detail, "buildkit") {
+				t.Errorf("the service's mount is not apply's shortfall: %s", lc.Detail)
+			}
+			if !c.other && len(lc.Disks) != 1 { // the page reads them out as "all disks above reserve (...)"
+				t.Errorf("disks %+v", lc.Disks)
+			}
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/your-moon/silo/internal/config"
@@ -21,9 +22,12 @@ type Input struct {
 	Cfg       *config.Config
 	Disks     []scan.Disk // free space as of now
 	Headrooms map[string]plan.Headroom
-	Pressure  func() (float64, bool) // "full avg10" of the disk's I/O pressure
-	Present   func(ref string) (bool, error)
-	Observe   bool // mode observe: the answer is "would pull"
+	// ServiceOnly are the mounts that hold only shared services (plan.ServiceOnlyMounts): no image goes there and
+	// nothing here can free them, so they do not hold up a pull.
+	ServiceOnly []string
+	Pressure    func() (float64, bool) // "full avg10" of the disk's I/O pressure
+	Present     func(ref string) (bool, error)
+	Observe     bool // mode observe: the answer is "would pull"
 }
 
 // Decision is Next's answer: Image is "" when nothing is pulled this cycle, and Why says why.
@@ -33,13 +37,17 @@ type Decision struct {
 }
 
 // Next picks the first configured image that is not on the host, provided the host is idle: every disk
-// above its headroom plus Hysteresis, and the I/O pressure under max_io_pressure. At most one image per call.
+// but the service-only ones above its headroom plus Hysteresis, and the I/O pressure under max_io_pressure. At
+// most one image per call.
 func Next(in Input) Decision {
 	imgs := in.Cfg.Prewarm.Images
 	if len(imgs) == 0 {
 		return Decision{Why: "prewarm: no images configured"}
 	}
 	for _, d := range in.Disks {
+		if slices.Contains(in.ServiceOnly, d.Mount) {
+			continue
+		}
 		h := in.Headrooms[d.Mount]
 		keep := h.Keep
 		if need := keep + h.Hysteresis; d.Free < need { // plan's own margin: max(5 GiB, headroom/4)

@@ -59,6 +59,7 @@ type DiskPlan struct {
 	Disk         scan.Disk
 	TargetPct    float64
 	Headroom     *Headroom // nil when the plan has none for this disk
+	ServiceOnly  bool      // holds only shared services: their own cleanup keeps it, apply cannot
 	Over         bool
 	Need         int64 // bytes to free to reach the target; the part above MustBytes comes from idle data only
 	Picked       []Candidate
@@ -114,6 +115,34 @@ func Build(snap *scan.Snapshot, o Options) Plan {
 	return p
 }
 
+// IsServiceOnlyMount reports whether everything measured on the mount belongs to shared services, and there is at
+// least one. Such a mount is kept in bounds by the service itself (BuildKit's keepStorage): Silo only measures it,
+// so its free space is nothing apply can act on. A mount with no items at all is not one.
+func IsServiceOnlyMount(snap *scan.Snapshot, mount string) bool {
+	found := false
+	for _, it := range snap.Items {
+		if it.Mount != mount {
+			continue
+		}
+		if it.Service == "" {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// ServiceOnlyMounts lists the disks of the snapshot that IsServiceOnlyMount holds for.
+func ServiceOnlyMounts(snap *scan.Snapshot) []string {
+	var out []string
+	for _, d := range snap.Disks {
+		if IsServiceOnlyMount(snap, d.Mount) {
+			out = append(out, d.Mount)
+		}
+	}
+	return out
+}
+
 func planBudgets(snap *scan.Snapshot, disks []DiskPlan, o Options) []BudgetPlan {
 	taken := map[string]bool{}
 	totals := budget.Totals(snap)
@@ -149,7 +178,7 @@ func planBudgets(snap *scan.Snapshot, disks []DiskPlan, o Options) []BudgetPlan 
 }
 
 func planDisk(snap *scan.Snapshot, d scan.Disk, o Options) DiskPlan {
-	dp := DiskPlan{Disk: d, TargetPct: o.TargetPct, ProjectedPct: d.UsedPct(), Reachable: true}
+	dp := DiskPlan{Disk: d, TargetPct: o.TargetPct, ProjectedPct: d.UsedPct(), Reachable: true, ServiceOnly: IsServiceOnlyMount(snap, d.Mount)}
 	total := d.Used + d.Free
 	if total == 0 {
 		return dp

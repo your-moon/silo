@@ -94,7 +94,7 @@ never proposed.
 | `apply.volumes` | none | Regexes of named Docker volumes apply may remove. Runner cache volumes (`runner-*-project-*-cache-*`) and anonymous volumes (64 hex characters) are always allowed; any other named volume may hold data and is skipped unless it matches. |
 | `prewarm` | none | Base images apply keeps pulled while the host is idle. |
 | `prewarm.images` | none | Full references the Docker API can pull, for example `docker.io/library/golang:1.24`. A pre-warmed image is kept even when no `keep` rule names it. |
-| `prewarm.when` | `idle` | The only value. At most one image is pulled per apply cycle, and only when every disk is above its headroom plus hysteresis and I/O pressure is below `max_io_pressure`. |
+| `prewarm.when` | `idle` | The only value. At most one image is pulled per apply cycle, and only when every disk is above its headroom plus hysteresis (a mount that holds only shared `services` does not count) and I/O pressure is below `max_io_pressure`. |
 
 ### Hosts that share hardware
 
@@ -105,7 +105,7 @@ never proposed.
 | `guests[].host` | none | The host name the guest reports. |
 | `vm_uuid` | from DMI | This guest's libvirt domain UUID, when `/sys/class/dmi/id/product_uuid` is not readable. |
 | `guest_headroom` | `false` | `false`: the room guests may still grow into only raises an alert. `true` also reserves it (evicts ahead of the guests). |
-| `services` | none | Shared cache services (registry mirror, Go or npm proxy, BuildKit), fleet level. They are measured, never cleaned, and count against no owner budget. |
+| `services` | none | Shared cache services (registry mirror, Go or npm proxy, BuildKit), fleet level. They are measured, never cleaned, and count against no owner budget. A mount that holds nothing else is left to the service's own cleanup: apply does not report it as below its reserve. |
 | `services[].name` | none | Unique name. |
 | `services[].host` | none | The host that measures it. |
 | `services[].path` | none | A directory the host measures. Set exactly one of `path` and `container`. |
@@ -123,7 +123,7 @@ never proposed.
 | `databases.postgres` | defaults below | The Postgres engine. |
 | `databases.postgres.image` | `postgres:18` | Image of the engine. Must be 15 or newer (templates are copied with `STRATEGY FILE_COPY`). |
 | `databases.postgres.tmpfs_size` | `4GiB` | RAM cap of the data directory; at least 256MiB. |
-| `databases.postgres.max_templates` | `8` | The idlest template goes first when more exist. |
+| `databases.postgres.max_templates` | `64` | The idlest template goes first when more exist. `-1` is no limit: only RAM evicts (above 90% of `tmpfs_size`). |
 | `databases.postgres.max_leases` | `32` | Live leases per host; more get "lease limit reached". |
 | `databases.postgres.port` | `54329` | Port on 127.0.0.1 and the Docker bridge. |
 

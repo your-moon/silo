@@ -37,7 +37,7 @@ func dbViews(hd []ci.HostData, now time.Time) []dbHostView {
 		if n := d.Hits + d.Builds; n > 0 {
 			v.Rate = fmt.Sprintf("%.0f%% of %d leases were a copy of a template (%d hit, %d built)", 100*float64(d.Hits)/float64(n), n, d.Hits, d.Builds)
 		}
-		switch age := now.Sub(d.Time); {
+		switch age := dbSilence(h, now); {
 		case !d.Running:
 			v.Note, v.Bad = "the engine did not answer: "+d.Note, true
 		case age > scan.DBStaleAfter:
@@ -73,6 +73,21 @@ func dbViews(hd []ci.HostData, now time.Time) []dbHostView {
 		out = append(out, v)
 	}
 	return out
+}
+
+// dbSilence is how long the database daemon had said nothing when its host last told us about it. A status that came
+// with the scan is as old as the scan by now, whatever the daemon does, so it is measured against the scan's own time.
+// One that came after the scan did is from the pulse, which is there every minute: it is measured against now, or
+// against the last pulse when those stopped (a host that is away says nothing about its daemon).
+func dbSilence(h ci.HostData, now time.Time) time.Duration {
+	d := h.Snap.DB
+	if !d.Time.After(h.Snap.SeenAt()) { // SeenAt, not Time: a scan takes minutes and reads the status at its end
+		return h.Snap.Time.Sub(d.Time)
+	}
+	if !h.Pulse.IsZero() && h.Pulse.Before(now) {
+		return h.Pulse.Sub(d.Time)
+	}
+	return now.Sub(d.Time)
 }
 
 func orDash(s string) string {
