@@ -9,6 +9,7 @@ import (
 	"github.com/your-moon/silo/internal/alerts"
 	"github.com/your-moon/silo/internal/buildcache"
 	"github.com/your-moon/silo/internal/ci"
+	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/jobs"
 	"github.com/your-moon/silo/internal/memo"
@@ -319,4 +320,16 @@ func (o *Own) BuildCacheProjects(in []buildcache.ProjectStats) []buildcache.Proj
 		id, _ := namespaceProject(p.Namespace)
 		return !o.Shows(o.ids[id])
 	})
+}
+
+// AutoCancel keeps only recent actions for projects the team may see, and scrubs any other project name from LastError.
+func (o *Own) AutoCancel(in gitlab.AutoCancelStats) gitlab.AutoCancelStats {
+	if o == nil {
+		return in
+	}
+	in.LastError = o.Text(in.LastError)
+	in.Recent = slices.DeleteFunc(slices.Clone(in.Recent), func(a gitlab.CancelAction) bool {
+		return !o.Shows(a.Project)
+	})
+	return in
 }

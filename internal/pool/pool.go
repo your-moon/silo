@@ -103,6 +103,7 @@ func New(data, token string, cfg *config.Config) *Server {
 	s.Memo = memo.NewService(filepath.Join(data, "memo"), s.gitlabURL)
 	if cfg != nil && cfg.BuildCache != nil {
 		s.BuildCache = buildcache.NewService(cfg.BuildCache.Dir, cfg.BuildCacheMaxEntry(), s.Memo.V)
+		s.BuildCache.Store.MaxSize = cfg.BuildCacheMaxSize()
 	}
 	s.Alerts = alerts.NewDispatcher(data)
 	s.Alerts.Routes = s.routes
@@ -197,6 +198,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
 	mux.HandleFunc("GET /api/v1/cache-stats", s.apiCacheStats)
+	mux.HandleFunc("GET /api/v1/pressure", s.apiPressure)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	s.registerUI(mux)

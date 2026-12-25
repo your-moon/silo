@@ -38,7 +38,7 @@ Layers that limit it:
 
 | route | who may call it |
 | --- | --- |
-| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/metrics`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths, Prometheus metrics, job durations, the hardware and load of a host and the names of its busiest programs (never their arguments). |
+| `GET /`, `/hosts/<host>`, `/api/v1/hosts`, `/api/v1/cache-stats`, `/api/v1/pressure`, `/metrics`, `/healthz` | anyone who can reach the port. These show host names, disk usage, cache sizes, project paths, Prometheus metrics, job durations, live host CPU/memory/I/O pressure, the hardware and load of a host and the names of its busiest programs (never their arguments). |
 | `GET /install.sh`, `/deploy/<unit>`, `/download/silo` | anyone who can reach the port. The binary comes with a sha256 header that the installer checks, but the header comes from the same server, so this protects against a bad download, not against a hostile network. |
 | `POST /api/v1/join` | anyone with the **enroll token**; rate-limited to 10 attempts a minute. Gives the caller its own host token. |
 | `POST /api/v1/snapshots`, `POST /api/v1/pulse`, `GET /api/v1/config/<host>` | a **host token**, for that host only. A host cannot push as, or fetch the config of, another host. |
@@ -84,9 +84,12 @@ With it Silo asks for:
 
 **Every project the token can see is included**, also one whose jobs never reached your runners.
 
-- **Give it `read_api` and nothing more**, best as a token of a bot user or a group that sees only the projects your
-  runners serve. Silo only reads: `GET` requests, and GraphQL queries, which GitLab takes as a `POST` to
-  `/api/graphql`. It sends them to `gitlab_url` only, over https (or to localhost), and follows no redirect.
+- **Give it `read_api` and nothing more** unless you opt into `auto_cancel.mode: auto` in `fleet.yaml`. Best as a token
+  of a bot user or a group that sees only the projects your runners serve. By default (and in `auto_cancel.mode: observe`),
+  Silo only reads: `GET` requests, and GraphQL queries, which GitLab takes as a `POST` to `/api/graphql`. When
+  `auto_cancel.mode: auto` is explicitly enabled, Silo also calls `POST /api/v4/projects/:id/pipelines/:id/cancel` on
+  redundant pipelines (which requires the `api` scope; a `read_api` token fails with 403 and backs off for 10 minutes).
+  It sends all requests to `gitlab_url` only, over https (or to localhost), and follows no redirect.
 - Keep the file at mode 0640 root:silo. On a host whose CI jobs may use Docker, a job can read any file of that host:
   run the pool server on another machine, or accept that such a job can read what the token can.
 - The answers are kept in `DATA/gitlab.json`: titles of merge requests and commits, branches, job names, results, and

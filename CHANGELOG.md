@@ -8,6 +8,23 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Safe GitLab pipeline auto-cancel (`auto_cancel:` in `fleet.yaml`, off by default)**: supports `off | observe | auto`
+  modes to detect or cancel redundant same-commit push+MR and superseded MR pipelines while protecting default/release
+  branches, merge trains, and deploy/migrate jobs (including child pipelines), with automatic 401/403/429 backoff,
+  Prometheus metrics (`silo_autocancel_*`), and an `/insights` status & savings view (scoped by `ui_projects`).
+- **LAN package proxy auto-wiring in `silo hook`**: `--go-proxy` (`SILO_GO_PROXY`, e.g. Athens with Go 1.25+ `|` fallback)
+  and `--npm-proxy` (`SILO_NPM_PROXY`, e.g. Verdaccio with `YARN_UNSAFE_HTTP_WHITELIST` and automatic skip when a project
+  pins its own registry) are probed in parallel (1 s fail-open) in both `silo hook env` and `silo hook docker-args`.
+- **Cross-host backing-PSI admission gate**: `GET /api/v1/pressure` exposes each host's live CPU/memory/I/O PSI from its
+  latest pulse (~0.4 ms), and `silo wait-io --server URL --peer HOST` lets VM runners wait when their hypervisor host is
+  under pressure (failing open on any error or timeout).
+- **Self-bounding build cache & per-project cache view**: `build_cache.max_size` enforces an automatic LRU trim to 85% of
+  the cap; `/api/v1/cache-stats` and `/caches` ("By project") break down entries, size, and hit rate per project and
+  branch namespace (scoped by `ui_projects`).
+- **Multi-spare warm databases (`databases.postgres.spares`, default `2`)**: pre-creates multiple instant-rename spares
+  per template so concurrent jobs and `--per-package` leases get sub-millisecond database copies without serializing.
+- **60-second emergency low-disk watchdog in `silo pulse`**: `--emergency-free-pct` and `--emergency-cmd` detect fast-filling
+  disks within a minute, record `low_disk` in the pulse, and trigger an early cleanup command with a 3-minute cooldown.
 - **`silo doctor`** (`--server`, `--json`, `--strict`, `--top`): reads a pool server and outputs a prioritized
   plain-English diagnosis of host health (`min_free` vs `warn_pct` traps, version drift), fast-lane queue candidates
   with copyable GitLab CI `tags:`, duplicate pipelines, flaky jobs, recent slowdowns, and cache/storage opportunities.

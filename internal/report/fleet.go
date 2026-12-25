@@ -9,6 +9,7 @@ import (
 	"github.com/your-moon/silo/internal/alerts"
 	"github.com/your-moon/silo/internal/buildcache"
 	"github.com/your-moon/silo/internal/ci"
+	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/memo"
 	"github.com/your-moon/silo/internal/plan"
@@ -204,6 +205,8 @@ type FleetOpts struct {
 	BuildCache []buildcache.ProtoStats // remote build cache, one row per protocol: the "Build cache" section
 
 	BuildCacheProjects []buildcache.ProjectStats // the same per project; under ui_projects through Own.BuildCacheProjects
+
+	AutoCancel gitlab.AutoCancelStats // redundant pipelines canceled since server start; filtered via Own.AutoCancel
 }
 
 type buildCacheView struct {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/your-moon/silo/internal/alerts"
+	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/memo"
 	"github.com/your-moon/silo/internal/topo"
@@ -281,6 +282,15 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	pw.family("silo_db_tmpfs_cap_bytes", "gauge", "Tmpfs capacity in bytes of the host's database engine.", dbCap)
 	pw.family("silo_db_hits_7d", "gauge", "Warm database template hits over the last 7 days.", dbHits)
 	pw.family("silo_db_builds_7d", "gauge", "Cold database template builds over the last 7 days.", dbBuilds)
+
+	if ac := s.AutoCancelStats(); ac.Mode != "" && ac.Mode != gitlab.ModeOff {
+		ml := promLabels("mode", ac.Mode)
+		pw.family("silo_autocancel_canceled_total", "counter", "Redundant GitLab pipelines canceled since server start.", []promSample{{ml, promInt(int64(ac.Canceled))}})
+		pw.family("silo_autocancel_would_cancel_total", "counter", "Redundant GitLab pipelines observed in observe mode since server start.", []promSample{{ml, promInt(int64(ac.WouldCancel))}})
+		if f, ok := promFloat(ac.SavedS); ok {
+			pw.family("silo_autocancel_saved_seconds_total", "counter", "Estimated CI runner seconds saved by pipeline auto-cancel since server start.", []promSample{{ml, f}})
+		}
+	}
 
 	w.Header().Set("Content-Type", promContentType)
 	_, _ = pw.buf.WriteTo(w)

@@ -9,6 +9,8 @@ import (
 	"unicode"
 
 	"github.com/your-moon/silo/internal/ci"
+	"github.com/your-moon/silo/internal/gitlab"
+	"github.com/your-moon/silo/internal/plan"
 	"github.com/your-moon/silo/internal/units"
 )
 
@@ -82,6 +84,23 @@ type unownedView struct {
 	Size             int64
 }
 
+type autoCancelActionView struct {
+	When       string
+	Project    string
+	PipelineID int64
+	Reason     string
+	DryRun     bool
+}
+
+type autoCancelView struct {
+	Mode        string
+	Canceled    int
+	WouldCancel int
+	SavedS      float64
+	LastError   string                 `json:",omitempty"`
+	Recent      []autoCancelActionView `json:",omitempty"`
+}
+
 // InsightsPage is what CI wasted over the week, the largest first, and what to change about it.
 type InsightsPage struct {
 	Ranked []waste // every kind there is something of
@@ -106,6 +125,8 @@ type InsightsPage struct {
 	Unowned     []unownedView
 	UnownedMore int
 	OwnersYAML  string // rules for the items listed
+
+	AutoCancel *autoCancelView `json:",omitempty"`
 }
 
 // first cuts a list to n and says how many it left out.
@@ -186,6 +207,17 @@ func Insights(now time.Time, o FleetOpts, changes []ci.Change, told Told, own *O
 		}
 		return a.Bytes > b.Bytes
 	})
+	if ac := o.AutoCancel; ac.Mode != "" && ac.Mode != gitlab.ModeOff {
+		av := &autoCancelView{Mode: ac.Mode, Canceled: ac.Canceled, WouldCancel: ac.WouldCancel, SavedS: ac.SavedS, LastError: ac.LastError}
+		for _, r := range ac.Recent {
+			when := "now"
+			if age := now.Sub(r.Time); age >= time.Minute {
+				when = plan.Age(age) + " ago"
+			}
+			av.Recent = append(av.Recent, autoCancelActionView{When: when, Project: r.Project, PipelineID: r.PipelineID, Reason: r.Reason, DryRun: r.DryRun})
+		}
+		pg.AutoCancel = av
+	}
 	return pg
 }
 

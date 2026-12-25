@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/your-moon/silo/internal/buildcache"
+	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/gitlab"
 	"github.com/your-moon/silo/internal/jobs"
 	"github.com/your-moon/silo/internal/scan"
@@ -179,5 +182,102 @@ func TestAutoCancelEndsWithTheServer(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("still running")
+	}
+}
+
+func TestWave3Integration(t *testing.T) {
+	// 1. pool.New wires BuildCache.Store.MaxSize from config.
+	cfg := config.Default()
+	cfg.BuildCache = &config.BuildCache{Dir: filepath.Join(t.TempDir(), "bc"), MaxSize: "4MiB"}
+	bcSrv := New(t.TempDir(), "tok", cfg)
+	if bcSrv.BuildCache == nil || bcSrv.BuildCache.Store.MaxSize != 4<<20 {
+		t.Fatalf("MaxSize = %d, want %d", bcSrv.BuildCache.Store.MaxSize, 4<<20)
+	}
+
+	// 2. Pressure endpoint is routed, insights shows AutoCancel (and respects ui_projects),
+	//    caches shows BuildCacheProjects (and respects ui_projects), and metrics exposes autocancel.
+	srv, set, _ := overlapping(t)
+	srv.BuildCache = buildcache.NewService(filepath.Join(t.TempDir(), "bc"), 1<<20, srv.Memo.V)
+	if err := srv.BuildCache.Store.Put("p2", "go", "aaaaaaaaaaaaaaaa", strings.NewReader("payload"), int64(len("payload"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.BuildCache.Store.Put("p99", "go", "bbbbbbbbbbbbbbbb", strings.NewReader("secret"), int64(len("secret"))); err != nil {
+		t.Fatal(err)
+	}
+	set("auto_cancel: {mode: observe}\n")
+	if err := srv.autoCancelRound(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	// GET /api/v1/pressure -> 200 JSON
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/pressure", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hosts"`) {
+		t.Fatalf("GET /api/v1/pressure: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// GET /api/v1/ui/insights -> AutoCancel populated with Recent
+	srv.gen.Add(1)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/ui/insights", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("insights: %d", rec.Code)
+	}
+	var ins struct {
+		AutoCancel *struct {
+			Mode        string
+			WouldCancel int
+			Recent      []struct{ Project string }
+		}
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.AutoCancel == nil || ins.AutoCancel.Mode != "observe" || ins.AutoCancel.WouldCancel != 1 || len(ins.AutoCancel.Recent) != 1 || ins.AutoCancel.Recent[0].Project != "acme/api" {
+		t.Fatalf("unexpected AutoCancel on /api/v1/ui/insights: %+v", ins.AutoCancel)
+	}
+
+	// GET /metrics -> silo_autocancel_would_cancel_total
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), `silo_autocancel_would_cancel_total{mode="observe"} 1`) {
+		t.Fatalf("missing autocancel metric:\n%s", rec.Body.String())
+	}
+
+	// GET /api/v1/ui/caches -> both projects before ui_projects
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/ui/caches", nil))
+	var cp struct {
+		BuildCacheProjects []struct{ Project string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cp); err != nil {
+		t.Fatal(err)
+	}
+	if len(cp.BuildCacheProjects) != 2 {
+		t.Fatalf("expected 2 BuildCacheProjects, got %+v", cp.BuildCacheProjects)
+	}
+
+	// Under ui_projects excluding acme/api (and p99), neither AutoCancel.Recent nor BuildCacheProjects leaks acme/api or p99.
+	set("auto_cancel: {mode: observe}\nui_projects: [other]\n")
+	srv.gen.Add(1)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/ui/insights", nil))
+	ins.AutoCancel = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &ins); err != nil {
+		t.Fatal(err)
+	}
+	if ins.AutoCancel == nil || len(ins.AutoCancel.Recent) != 0 {
+		t.Fatalf("ui_projects leaked AutoCancel.Recent: %+v", ins.AutoCancel)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/ui/caches", nil))
+	cp.BuildCacheProjects = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &cp); err != nil {
+		t.Fatal(err)
+	}
+	if len(cp.BuildCacheProjects) != 0 {
+		t.Fatalf("ui_projects leaked BuildCacheProjects: %+v", cp.BuildCacheProjects)
 	}
 }

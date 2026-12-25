@@ -102,7 +102,8 @@ func (s *Server) fleetOpts(v *fleetView) report.FleetOpts {
 	fl, ferr := s.Fleet()
 	caches := s.shownCacheStats()
 	o := report.FleetOpts{GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta(names), FleetNotice: ferr, Topo: &v.topo,
-		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: caches.Memo, BuildCache: caches.BuildCache}
+		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: caches.Memo, BuildCache: caches.BuildCache,
+		BuildCacheProjects: caches.BuildCacheProjects, AutoCancel: s.AutoCancelStats()}
 	if fl != nil {
 		o.Pools = fl.RunnerPools()
 		o.Groups = map[string][]string{}
@@ -130,6 +131,8 @@ func (s *Server) ownOpts(v *fleetView, o *report.Own) report.FleetOpts {
 		return opts
 	}
 	opts.CI, opts.Memo, opts.FleetNotice = o.Only(v.ci), o.Memo(opts.Memo), o.Text(opts.FleetNotice)
+	opts.BuildCacheProjects = o.BuildCacheProjects(opts.BuildCacheProjects)
+	opts.AutoCancel = o.AutoCancel(opts.AutoCancel)
 	for i, f := range opts.Failures {
 		opts.Failures[i].Key, opts.Failures[i].Error = o.Text(f.Key), o.Text(f.Error)
 	}

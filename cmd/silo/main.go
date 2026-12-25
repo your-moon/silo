@@ -35,7 +35,7 @@ import (
 const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report, alerts and serve never delete anything.
 
   silo scan   [--config FILE] [--state-dir DIR] [--json] [--top N] [--keep-days 90] [--server URL --token-file FILE | --push URL --token-file FILE]
-  silo pulse  [--json] [--state-dir DIR] [--server URL --token-file FILE]     every minute: the CI jobs running now and the load of the last minute
+  silo pulse  [--json] [--state-dir DIR] [--server URL --token-file FILE] [--emergency-free-pct PCT [--emergency-cmd CMD]]  every minute: running CI jobs, load, and low-disk guard
   silo plan   [--target-used PCT] [--budgets] [--disk MOUNT] [--protect-recent 2h] [--include-unknown] [--config FILE] [--state-dir DIR]
   silo report [--out FILE.html] [--target-used PCT] [--config FILE] [--state-dir DIR]
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
@@ -48,8 +48,8 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo apply  --print-roots [--server URL --token-file FILE] [--config FILE]   the directories apply may write, one per line (install.sh puts them in the unit)
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
   silo gocacheprog [--dir DIR] [--server URL] [--read-only] [--stats]                         # Go 1.24+ GOCACHEPROG remote build cache
-  silo hook   env [--dir DIR] [--server URL] [--read-only] | docker-args | post-build         # for a runner's pre_build_script and post_build_script
-  silo wait-io [--threshold PCT] [--metric full|some] [--max-cpu-psi PCT] [--max-mem-psi PCT] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI pressure drops (fail-open)
+  silo hook   env [--dir DIR] [--server URL] [--read-only] [--go-proxy URL] [--npm-proxy URL] | docker-args | post-build  # for a runner's pre_build_script and post_build_script
+  silo wait-io [--threshold PCT] [--metric full|some] [--max-cpu-psi PCT] [--max-mem-psi PCT] [--server URL --peer HOST] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI drops (fail-open)
   silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--out PATH]... [--max-out-size SIZE] [--server URL] -- CMD ARGS...
                  in a CI job: skips CMD when this project already passed it on exactly these inputs (restoring --out if set); any doubt runs CMD
   silo db serve   [--socket PATH] [--socket-group GROUP] [--config FILE] [--state-dir DIR] [--sweep-every 1m] [--no-bridge]
