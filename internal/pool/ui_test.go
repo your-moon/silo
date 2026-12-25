@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +25,7 @@ func TestAppPagesAndAssets(t *testing.T) {
 	_, ts := newServer(t)
 	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, nil))
 	var page string
-	for path, want := range map[string]int{"/": 200, "/?open=5": 200, "/queue": 200, "/jobs": 200, "/hosts": 200, "/hosts?group=ci": 200, "/caches": 200, "/hosts/ci-1": 200, "/hosts/nope": 404, "/nope": 404, "/assets/": 404, "/assets/nope.js": 404} {
+	for path, want := range map[string]int{"/": 200, "/?open=5": 200, "/queue": 200, "/jobs": 200, "/insights": 200, "/hosts": 200, "/hosts?group=ci": 200, "/caches": 200, "/hosts/ci-1": 200, "/hosts/nope": 404, "/nope": 404, "/assets/": 404, "/assets/nope.js": 404} {
 		code, body := get(t, ts, path)
 		if code != want {
 			t.Errorf("%s: %d, want %d", path, code, want)
@@ -237,5 +238,89 @@ func TestProjectsWithAPipelineStillGoingAreNamed(t *testing.T) {
 	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
 	if got := srv.GitLab.Open(); len(got) != 1 || got[0].ID != 9 || got[0].Path != "acme/going" {
 		t.Errorf("%+v", got)
+	}
+}
+
+// Job names and what CI wasted come from the same record, and with ui_projects only the team's own are in either.
+func TestInsightsAndJobNamesFromPushedJobs(t *testing.T) {
+	srv, ts := newServer(t)
+	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var project, pipeline int64
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v4/projects/")
+		if n, _ := fmt.Sscanf(rest, "%d/pipelines/%d", &project, &pipeline); n != 2 {
+			w.WriteHeader(404)
+			return
+		}
+		name := map[int64]string{1: "zebra-tests", 2: "unit-tests"}[project]
+		if strings.HasSuffix(rest, "/jobs") {
+			fmt.Fprintf(w, `[{"id":%d,"name":"%s"}]`, pipeline, name) // job n is the one of pipeline n
+			return
+		}
+		fmt.Fprintf(w, `{"status":"success","ref":"main","sha":"sha-%d","source":"schedule"}`, project)
+	}))
+	defer gl.Close()
+	srv.FleetPath = filepath.Join(t.TempDir(), "fleet.yaml")
+	config := func(more string) {
+		t.Helper()
+		if err := os.WriteFile(srv.FleetPath, []byte("gitlab_url: "+gl.URL+"\n"+more), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config("")
+	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) {
+		id := int64(0)
+		for project, path := range map[int64]string{1: "zebra/secretive", 2: "acme/api"} {
+			for i := range 6 {
+				id++
+				j := jobs.Job{ID: id, PipelineID: id, ProjectID: project, Project: path, Status: "success", RunnerName: "big", DurationS: 30, QueueKnown: true, QueueS: 400,
+					Time: now.Add(-time.Duration(i+1) * time.Hour)}
+				if i == 5 {
+					j.Status = "failed"
+				}
+				s.Jobs = append(s.Jobs, j)
+				if i < 5 { // three days ago it took a third of the time
+					id++
+					j.ID, j.PipelineID, j.DurationS, j.Time = id, id, 10, j.Time.Add(-72*time.Hour)
+					s.Jobs = append(s.Jobs, j)
+				}
+			}
+		}
+		s.Items = append(s.Items, scan.Item{ID: "m", Name: "mystery", Kind: scan.KindVolume, Owner: scan.OwnerUnknown, Size: 1 << 30, Mount: "/"})
+	}))
+	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv.gen.Add(1)
+	ask := func(what string) string {
+		t.Helper()
+		code, body := get(t, ts, "/api/v1/ui/"+what)
+		if code != 200 || strings.Contains(body, "gl-s3cret") {
+			t.Fatalf("%s: %d %.600s", what, code, body)
+		}
+		return body
+	}
+	has := func(what string, wants ...string) {
+		t.Helper()
+		body := ask(what)
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %s: %.1500s", what, want, body)
+			}
+		}
+	}
+	has("jobs", `"Name":"unit-tests","Jobs":11,"Passed":10,"Failed":1,"Flakes":1`, `"Name":"zebra-tests"`, `"Job":"zebra-tests","Note":"typically 30s in the last 48 hours, 10s before"`)
+	has("insights", `"Key":"queue","S":8800`, `"Key":"flaky","S":60`, `"Job":"unit-tests","Runner":"big","Host":"ci-1","Runs":10`, `"Job":"zebra-tests"`, `"Name":"mystery"`, `match: '^mystery$'`)
+
+	config("ui_projects: [acme]\n")
+	has("jobs", `"Name":"unit-tests"`, `"Job":"unit-tests","Note":"typically 30s`)
+	has("insights", `"Key":"queue","S":4400`, `"Key":"flaky","S":30`, `"Job":"unit-tests"`)
+	for _, what := range []string{"jobs", "insights"} {
+		body := ask(what)
+		for _, not := range []string{"zebra", "secretive", "mystery"} {
+			if strings.Contains(body, not) {
+				t.Errorf("%s names %s: %.1500s", what, not, body)
+			}
+		}
 	}
 }

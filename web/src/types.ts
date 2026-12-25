@@ -40,14 +40,37 @@ export type QueuePage = { Runners: List<RunnerQueue>; Projects: List<ProjectQueu
 export type RunnerLine = {
   Runner: string; Host: string; Jobs: number; Failed: number; P50S: number; P90S: number; HasDur: boolean; Left: number; Width: number; Slow: boolean;
 };
+/** One job of a project by its GitLab name. Typical times are of runs that passed. */
+export type JobName = {
+  Name: string; Jobs: number; Passed: number; Failed: number; Flakes: number; P50S: number; P90S: number; HasDur: boolean;
+  Recent: number; Earlier: number; RecentP50S: number; EarlierP50S: number; Regression: boolean; Note: string;
+};
 export type JobTimesPage = {
   Any: boolean;
-  Projects: List<{ Project: string; Link: string; Jobs: number; Failed: number; Pools: List<{ Heading: string; Lines: List<RunnerLine> }>; Evicted: List<string> }>;
+  Slowed: List<{ Project: string; Link: string; Job: string; Note: string; By: number }>; SlowedMore: number;
+  Projects: List<{ Project: string; Link: string; Jobs: number; Failed: number; Pools: List<{ Heading: string; Lines: List<RunnerLine> }>; JobNames: List<JobName>; NamesMore: number; Evicted: List<string> }>;
   ProjMore: string;
   Slow: List<{ Project: string; Link: string; Note: string }>;
   HostLines: List<{ Host: string; Jobs: string; Evictions: string; Shared: string; Note: string; Bad: boolean }>;
   Runners: List<{ Runner: string; Name: string; Host: string; Jobs: string; Last: string }>;
   Skipped: List<{ Project: string; Hits: number; Misses: number; Minutes: string; Last: string }>;
+};
+
+/** One kind of waste: S for what costs time, Bytes for what costs disk, N of what. */
+export type Waste = { Key: "queue" | "flaky" | "copies" | "cache" | "unowned"; S: number; Bytes: number; N: number };
+export type Copied = { Project: string; Link: string; Commits: number; S: number; PushAndMR: boolean; ExamplePipelineID: number };
+export type InsightsPage = {
+  Ranked: List<Waste>; Named: boolean;
+  Worst: { Runner: string; Host: string; TotalS: number; P90S: number; Jobs: number } | null;
+  Lanes: List<{ Project: string; Link: string; Job: string; Runner: string; Host: string; Runs: number; P50S: number; P90S: number; WaitP50S: number; WaitP90S: number; WaitS: number }>;
+  LanesMore: number;
+  Flaky: List<{ Project: string; Link: string; Job: string; Flakes: number; Runs: number; FlakeRate: number; WastedS: number; ExamplePipelineID: number }>;
+  FlakyMore: number;
+  Copies: List<Copied>; CopiesMore: number;
+  Evicted: List<{ Host: string; Evictions: number; Bytes: number }>;
+  Cold: List<{ Project: string; Link: string; Host: string; Kind: string }>; ColdMore: number;
+  Copied: number; CopyBytes: number;
+  Unowned: List<{ Host: string; Kind: string; Name: string; Size: number }>; UnownedMore: number; OwnersYAML: string;
 };
 
 export type Alert = { Host: string; Level: string; Tone: Tone; Message: string };

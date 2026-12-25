@@ -1,15 +1,28 @@
-import { For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { live } from "../api";
-import { dur, num } from "../format";
-import type { JobTimesPage, RunnerLine } from "../types";
-import { Name, Page, Section, Table } from "../ui";
+import { dur, num, plural } from "../format";
+import { trend } from "../insights";
+import type { JobName, JobTimesPage, RunnerLine } from "../types";
+import { Badge, Name, Page, Section, Table } from "../ui";
 
 export default function JobTimes() {
   const data = live<JobTimesPage>(() => "/api/v1/ui/jobs");
   const v = () => data.v!;
+  const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set()); // by project, so a new order keeps what is open
+  const toggle = (project: string) => setOpen((old) => {
+    const now = new Set(old);
+    if (!now.delete(project)) now.add(project);
+    return now;
+  });
   return (
     <Page title="Job times" data={data}>
       <Show when={v().Any} fallback={<p class="empty">No finished job on record yet. Jobs appear once a host with a gitlab-runner journal has been scanned.</p>}>
+        <Show when={v().Slowed?.length}>
+          <Section id="slowed" title="Slowed down recently" lede="Half as long again as before, or worse, by the typical run that passed.">
+            <ul class="list"><For each={v().Slowed}>{(s) => <li><Badge tone="warning">{s.By.toFixed(1)}x</Badge><span><b>{s.Job}</b> in <Name href={s.Link}>{s.Project}</Name>: {s.Note}</span></li>}</For></ul>
+            <Show when={v().SlowedMore}><p>{plural(v().SlowedMore, "more job")} not shown.</p></Show>
+          </Section>
+        </Show>
         <Show when={v().Slow?.length}>
           <Section id="slow" title="Slower than the rest of its pool">
             <ul class="list"><For each={v().Slow}>{(s) => <li><span><b><Name href={s.Link}>{s.Project}</Name></b> {s.Note}</span></li>}</For></ul>
@@ -47,7 +60,17 @@ export default function JobTimes() {
                         </tr>
                       )}
                     </Show>
-                    <tr class="end"><td colspan="7"><For each={p.Evicted}>{(e) => <small>{e}</small>}</For></td></tr>
+                    <tr class="end">
+                      <td colspan="7">
+                        <For each={p.Evicted}>{(e) => <small>{e}</small>}</For>
+                        <Show when={p.JobNames?.length}>
+                          <button type="button" class="text" aria-expanded={open().has(p.Project)} onClick={() => toggle(p.Project)}>
+                            {open().has(p.Project) ? "Hide jobs" : plural(p.JobNames!.length + p.NamesMore, "job")} by name<span class="vh"> of {p.Project}</span>
+                          </button>
+                          <Show when={open().has(p.Project)}><ByName of={p.JobNames!} more={p.NamesMore} project={p.Project} /></Show>
+                        </Show>
+                      </td>
+                    </tr>
                   </tbody>
                 )}
               </For>
@@ -88,6 +111,28 @@ const only = (p: Project): RunnerLine | undefined => {
   const lines = (p.Pools ?? []).flatMap((x) => x.Lines ?? []);
   return lines.length === 1 ? lines[0] : undefined;
 };
+
+/** The jobs of one project by the names in its .gitlab-ci.yml. */
+const ByName = (props: { of: JobName[]; more: number; project: string }) => (
+  <div class="by-name">
+    <Table label={`Jobs of ${props.project} by name`} heads={["Job", "Runs>", "Failed>", "Flaky>", "Typical>", "Slowest tenth>", "Trend>"]}>
+      <tbody>
+        <For each={props.of}>
+          {(j) => (
+            <tr>
+              <td class="main long">{j.Name}</td>
+              <td class="n q">{num(j.Jobs)}</td><td class={`n ${j.Failed ? "warn" : "q"}`}>{num(j.Failed)}</td>
+              <td class={`n ${j.Flakes ? "warn" : "q"}`} title={j.Flakes ? "Failures on a commit the same job passed on too" : undefined}>{num(j.Flakes)}</td>
+              <td class="n">{j.HasDur ? dur(j.P50S) : "-"}</td><td class="n q">{j.HasDur ? dur(j.P90S) : "-"}</td>
+              <td class="n" title="The last 48 hours against the days before"><Show when={j.Regression} fallback={<span class="mut">{trend(j)}</span>}><Badge tone="warning">{trend(j)}</Badge></Show></td>
+            </tr>
+          )}
+        </For>
+      </tbody>
+    </Table>
+    <Show when={props.more}><p class="mut">{plural(props.more, "faster job")} not shown.</p></Show>
+  </div>
+);
 
 const Times = (props: { l: RunnerLine }) => (
   <>

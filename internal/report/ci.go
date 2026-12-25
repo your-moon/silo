@@ -62,6 +62,8 @@ type projView struct {
 	Project, Link string
 	Jobs, Failed  int
 	Pools         []poolView
+	JobNames      []jobNameView // the slowest first, filled by NameJobs
+	NamesMore     int
 	Evicted       []string // per host: "ci-1: its caches evicted 3 times (1.2 GiB)"
 }
 
@@ -78,13 +80,17 @@ type prewarmView struct {
 }
 
 type ciPage struct {
-	Hosts     []string // columns of the warmth and project tables
-	Dups      []dupView
-	Warm      []warmView
-	WarmMore  string
-	Projects  []projView
-	Slow      []slowView
-	ProjMore  string
+	Hosts    []string // columns of the warmth and project tables
+	Dups     []dupView
+	Warm     []warmView
+	WarmMore string
+	Projects []projView
+	Slow     []slowView
+	ProjMore string
+
+	Slowed     []slowedView // filled by NameJobs
+	SlowedMore int
+
 	Runners   []runnerView
 	HostLines []hostCI
 	Prewarm   []prewarmView

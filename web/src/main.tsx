@@ -6,6 +6,7 @@ import { live } from "./api";
 import Caches from "./pages/Caches";
 import Host from "./pages/Host";
 import Hosts from "./pages/Hosts";
+import Insights from "./pages/Insights";
 import JobTimes from "./pages/JobTimes";
 import Pipelines from "./pages/Pipelines";
 import Queue from "./pages/Queue";
@@ -36,6 +37,7 @@ function App() {
           <Key href="/queue" text="Queue"><path d="M4.500 2h7M4.500 14h7M5 2c0 3.500 3 4 3 6s-3 2.500-3 6M11 2c0 3.500-3 4-3 6s3 2.500 3 6" /></Key>
           <Key href="/hosts" text="Servers" on={!!host()} alarm={alarm()}><rect x="2" y="2.500" width="12" height="4.500" rx="1.500" /><rect x="2" y="9" width="12" height="4.500" rx="1.500" /><path d="M4.750 4.750h.01M4.750 11.250h.01" stroke-width="1.8" /></Key>
           <Key href="/jobs" text="Job times"><circle cx="8" cy="8.500" r="5.500" /><path d="M8 8.500v-3M6.500 1.500h3" /></Key>
+          <Key href="/insights" text="Insights"><path d="M6.250 13.500h3.500M6.250 11.250C6.250 9.500 4 8.750 4 6a4 4 0 018 0c0 2.750-2.250 3.500-2.250 5.250z" /></Key>
           <Key href="/caches" text="Caches"><path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" /></Key>
         </nav>
       </div>
@@ -44,6 +46,7 @@ function App() {
           <Match when={path() === "/"}><Pipelines /></Match>
           <Match when={path() === "/queue"}><Queue /></Match>
           <Match when={path() === "/jobs"}><JobTimes /></Match>
+          <Match when={path() === "/insights"}><Insights /></Match>
           <Match when={path() === "/caches"}><Caches /></Match>
           <Match when={path() === "/hosts"}><Hosts /></Match>
           <Match when={host()} keyed>{(name) => <Host name={name} />}</Match>

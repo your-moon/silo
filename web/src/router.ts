@@ -1,6 +1,6 @@
 import { batch, createSignal } from "solid-js";
 
-// Six addresses need no router library: the path and the query are two signals.
+// Seven addresses need no router library: the path and the query are two signals.
 const [path, setPath] = createSignal(location.pathname);
 const [search, setSearch] = createSignal(location.search);
 export { path };

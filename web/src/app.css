@@ -323,6 +323,16 @@ details h3:first-child{margin-top:0}
 .who-bar i{display:block;height:14px;min-width:2px;border-radius:2px}
 .who-n{font-size:16px;font-weight:600;letter-spacing:-.3px;text-align:right}
 
+/* the jobs of a project by name, under its runners */
+tr.end .text{margin-top:4px;font-size:13px;color:var(--muted)}
+.by-name{margin:8px 0 12px;padding:4px 16px 8px;border-radius:12px;background:var(--raised)}
+.by-name .badge[data-tone=warning]{margin:-2px 0}
+
+/* rules to copy */
+.copy{position:relative}
+.copy pre{margin:0;padding:14px 16px;border-radius:12px;background:var(--raised);font:400 13px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:420px;overflow:auto}
+.copy button{position:absolute;top:8px;right:8px;height:30px;padding:0 12px;border-radius:8px}
+
 /* one server */
 .servers{display:flex;flex-direction:column;gap:14px}
 .server{display:flex;flex-direction:column;gap:16px}

@@ -15,7 +15,7 @@ import (
 // for this app and changes with it. Tools should read /api/v1/hosts or /metrics.
 func (s *Server) registerUI(mux *http.ServeMux) {
 	page := func(w http.ResponseWriter, r *http.Request) { webui.Page(w, http.StatusOK) }
-	for _, p := range []string{"/{$}", "/queue", "/jobs", "/hosts", "/caches"} {
+	for _, p := range []string{"/{$}", "/queue", "/jobs", "/insights", "/hosts", "/caches"} {
 		mux.HandleFunc("GET "+p, page)
 	}
 	mux.HandleFunc("GET /hosts/{host}", func(w http.ResponseWriter, r *http.Request) {
@@ -34,9 +34,11 @@ func (s *Server) registerUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ui/queue", s.uiQueue)
 	mux.HandleFunc("GET /api/v1/ui/waiting", s.uiWaiting)
 	mux.HandleFunc("GET /api/v1/ui/jobs", s.uiJobs)
+	mux.HandleFunc("GET /api/v1/ui/insights", s.uiInsights)
 	mux.HandleFunc("GET /api/v1/ui/hosts", s.uiHosts)
 	mux.HandleFunc("GET /api/v1/ui/hosts/{host}", s.uiHost)
 	mux.HandleFunc("GET /api/v1/ui/caches", s.uiCaches)
+	mux.Handle("GET /api/v1/ui/events", newEvents(s.stamp))
 }
 
 // writeUI sends v once it has encoded whole, so a failure is an error and not half a page.
@@ -182,7 +184,22 @@ func (s *Server) uiWaiting(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiJobs(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	writeUI(w, report.JobTimes(s.Now(), s.ownOpts(v, s.own(v))))
+	opts := s.ownOpts(v, s.own(v))
+	pg := report.JobTimes(s.Now(), opts)
+	pg.NameJobs(opts.CI, s.told, opts.GitLab, s.Now())
+	writeUI(w, pg)
+}
+
+// uiInsights is what the week's CI wasted.
+func (s *Server) uiInsights(w http.ResponseWriter, r *http.Request) {
+	v := s.current()
+	o := s.own(v)
+	shown := s.shown(v, o)
+	changes := v.changes
+	if o != nil {
+		changes = ci.Changes(shown)
+	}
+	writeUI(w, report.Insights(s.Now(), s.ownOpts(v, o), changes, s.told, o))
 }
 
 func (s *Server) uiHosts(w http.ResponseWriter, r *http.Request) {
