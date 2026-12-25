@@ -263,12 +263,12 @@ func TestFleetPageRendersFiftyHostsUnder200ms(t *testing.T) {
 	t0 = time.Now()
 	get(t, ts, "/api/v1/ui/hosts")
 	afterPush := time.Since(t0)
-	// ten seconds later the view is rebuilt from the cached stores (ages move with the clock)
-	s.Now = func() time.Time { return now.Add(15 * time.Second) }
+	// a minute later the view is rebuilt from the cached stores (ages move with the clock)
+	s.Now = func() time.Time { return now.Add(65 * time.Second) }
 	t0 = time.Now()
 	get(t, ts, "/api/v1/ui/hosts")
 	rebuilt := time.Since(t0)
-	t.Logf("fleet page, 50 hosts x %d snapshots: cold (first view after start) %v, repeat view %v, view rebuilt after 10 s %v, after one host pushed %v", 48*4+8*24, cold, worst, rebuilt, afterPush)
+	t.Logf("fleet page, 50 hosts x %d snapshots: cold (first view after start) %v, repeat view %v, view rebuilt after 60 s %v, after one host pushed %v", 48*4+8*24, cold, worst, rebuilt, afterPush)
 	if worst > 200*time.Millisecond || afterPush > 200*time.Millisecond || rebuilt > 200*time.Millisecond {
 		t.Fatalf("repeat %v, rebuilt %v, after a push %v: want < 200ms", worst, rebuilt, afterPush)
 	}

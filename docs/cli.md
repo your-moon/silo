@@ -122,6 +122,7 @@ See [deployment](deployment.md#the-pool-server).
 | `--gitlab-token-file FILE` | none | A GitLab token with the `read_api` scope, sent only to `gitlab_url` of `fleet.yaml` and only over https. With it the Pipelines page puts the pipelines of a merge request together and shows its title, its branch, who started it, the job names and the result GitLab gives, and the first page lists the jobs that wait. Read again before every round of questions, so it can be replaced in place. |
 | `--no-legacy-token` | off | Refuse the shared token even for hosts that have not joined. |
 | `--fleet FILE` | none | `fleet.yaml`: central config per host, reloaded when the file changes. |
+| `--cache-stats-from URL` | none | Upstream pool server URL (`GET /api/v1/cache-stats`, polled every 30 s) so a read-only UI server shows the main server's build cache and memo stats (filtered through its own `ui_projects`). |
 | `--binary FILE` | this executable | File served at `/download/silo` (linux/amd64 servers only by default). |
 | `--keep-days N` | `14` | Snapshots kept per host (at least one always). |
 

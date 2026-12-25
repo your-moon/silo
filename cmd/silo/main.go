@@ -41,14 +41,14 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
   silo doctor --server URL [--json] [--strict] [--top N]                     what to fix first, read from a pool server; --strict: exit 1 if any crit
   silo push   --to URL --token-file FILE [--state-dir DIR]
-  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--gitlab-token-file FILE] [--binary FILE] [--config FILE] [--keep-days 14]
+  silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--gitlab-token-file FILE] [--cache-stats-from URL] [--binary FILE] [--config FILE] [--keep-days 14]
   silo apply  [--plan-from latest] [--target-used PCT] [--budgets] [--max-delete 50GiB] [--yes] [--server URL --token-file FILE] [--config FILE] [--state-dir DIR]
                  dry run unless --yes; empties clean: true caches and removes only regenerable Docker data; runs from silo-apply.timer
                  mode (from the config) observe: only logs "would evict"; paused: exits at once
   silo apply  --print-roots [--server URL --token-file FILE] [--config FILE]   the directories apply may write, one per line (install.sh puts them in the unit)
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
-  silo gocacheprog [--dir DIR] [--server URL] [--read-only]                                   # Go 1.24+ GOCACHEPROG remote build cache
-  silo hook   env [--dir DIR] [--server URL] [--read-only] | post-build                       # for a runner's pre_build_script and post_build_script
+  silo gocacheprog [--dir DIR] [--server URL] [--read-only] [--stats]                         # Go 1.24+ GOCACHEPROG remote build cache
+  silo hook   env [--dir DIR] [--server URL] [--read-only] | docker-args | post-build         # for a runner's pre_build_script and post_build_script
   silo wait-io [--threshold PCT] [--metric full|some] [--max-cpu-psi PCT] [--max-mem-psi PCT] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI pressure drops (fail-open)
   silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--out PATH]... [--max-out-size SIZE] [--server URL] -- CMD ARGS...
                  in a CI job: skips CMD when this project already passed it on exactly these inputs (restoring --out if set); any doubt runs CMD
@@ -448,6 +448,7 @@ func cmdServe(args []string) error {
 	fleetFile := fs.String("fleet", "", "fleet.yaml: central config per host, reloaded when the file changes")
 	binary := fs.String("binary", "", "file served at /download/silo (default this executable, linux/amd64 servers only)")
 	gitlabToken := fs.String("gitlab-token-file", "", "file holding a GitLab token with the read_api scope: pipelines then show their merge request, branch, job names and real result (optional)")
+	cacheStatsFrom := fs.String("cache-stats-from", "", "upstream pool server URL to read /api/v1/cache-stats from when this server has no local build cache or memo store")
 	keepDays := fs.Int("keep-days", 14, "snapshots kept per host (at least one always)")
 	fs.Parse(args)
 	if len(listens) == 0 || *data == "" {
@@ -471,7 +472,7 @@ func cmdServe(args []string) error {
 	}
 	srv := pool.New(*data, tok, cfg)
 	srv.NoLegacy = *noLegacy
-	srv.EnrollTokenFile, srv.FleetPath, srv.BinaryPath = *enrollFile, *fleetFile, *binary
+	srv.EnrollTokenFile, srv.FleetPath, srv.BinaryPath, srv.CacheStatsFrom = *enrollFile, *fleetFile, *binary, *cacheStatsFrom
 	if srv.FleetPath != "" {
 		if _, msg := srv.Fleet(); msg != "" {
 			return fmt.Errorf("%s", msg)

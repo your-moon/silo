@@ -8,6 +8,20 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **`silo doctor`** (`--server`, `--json`, `--strict`, `--top`): reads a pool server and outputs a prioritized
+  plain-English diagnosis of host health (`min_free` vs `warn_pct` traps, version drift), fast-lane queue candidates
+  with copyable GitLab CI `tags:`, duplicate pipelines, flaky jobs, recent slowdowns, and cache/storage opportunities.
+- **`silo hook docker-args`**: prints shell-quoted `docker run` flags (`-v`, `-e`) so shell-runner jobs invoking
+  containers inherit Go, Gradle, `sccache`, and Turborepo remote caching without printing `$CI_JOB_TOKEN`.
+- **`silo gocacheprog --stats`** (`SILO_GO_CACHE_STATS=1`): emits a structured JSON cache hit/miss/upload summary on
+  exit; `PUT /go/cache/action/{aid}` uploads action and output in a single request with cross-branch output dedup,
+  4,096-entry upload queue, and 16 upload workers.
+- **Per-project build cache metrics** (`silo_buildcache_project_{hits_total,misses_total,bytes}`) and
+  **`GET /api/v1/cache-stats` + `silo serve --cache-stats-from URL`** so split read-only UI servers display live
+  build cache and memo numbers from the main pool server (still scoped by `ui_projects`).
+- **Actionable UI 2.1**: copy-paste GitLab CI `tags:` and `workflow: rules`/`interruptible` snippets on `/insights`,
+  instant project/job search (`/` shortcut, `?q=`) and `Only slowed or flaky` filter (`?only=issues`) on `/jobs`,
+  and a collapsible runner/project setup guide with hit-rate highlighting on `/caches`.
 - **Insights page (`/insights` and `/api/v1/ui/insights`)**: ranks the week's CI waste — queue waits and short jobs
   that belong on a fast runner, flaky retries (same commit + job name failing then passing), overlapping pipelines on
   the same commit, cleared and cold caches, and unattributed `unknown`-owner disk items with copy-paste `owners:`
@@ -65,6 +79,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- **Server performance**: `silo serve` now updates host snapshot history incrementally in O(1) on live push,
+  singleflights cold host loads and view rebuilds, serves `/healthz` non-blocking, caches encoded UI responses
+  (`/jobs`, `/insights`, `/queue`, `/caches`, `/hosts`) per 60 s / event-driven `fleetView` (~1.5 µs repeat latency),
+  and scopes SSE updates by topic (`gen`, `waiting`, `gitlab`) so 25 s queue polls only refresh waiting jobs.
+- Disk warning alerts (`disk-warn`) now explain when the configured `disks.min_free` reserve sits below the warning
+  threshold so cleanup has not acted yet.
 - `databases.postgres.max_templates` now defaults to `64` (was `8`), and `-1` disables the count cap so eviction is
   driven purely by tmpfs RAM headroom.
 - `silo pulse` now carries the host's latest `silo db` status every minute, and `silo serve` prefers it over the
