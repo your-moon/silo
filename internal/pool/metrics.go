@@ -208,6 +208,16 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		bcBytes = append(bcBytes, promSample{pl, promInt(st.Bytes)})
 	}
 
+	var bcProjHits, bcProjMisses, bcProjBytes []promSample
+	if s.BuildCache != nil {
+		for _, st := range s.BuildCache.Store.ProjectStats() {
+			pl := promLabels("namespace", st.Namespace, "proto", st.Proto)
+			bcProjHits = append(bcProjHits, promSample{pl, promInt(st.Hits)})
+			bcProjMisses = append(bcProjMisses, promSample{pl, promInt(st.Misses)})
+			bcProjBytes = append(bcProjBytes, promSample{pl, promInt(st.Bytes)})
+		}
+	}
+
 	var (
 		memoHits   []promSample
 		memoMisses []promSample
@@ -257,6 +267,9 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	pw.family("silo_buildcache_rejected_total", "counter", "Remote build cache uploads rejected (over max_entry) since server start.", bcRejected)
 	pw.family("silo_buildcache_entries", "gauge", "Number of build cache entries on disk per protocol.", bcEntries)
 	pw.family("silo_buildcache_bytes", "gauge", "Size of build cache entries on disk in bytes per protocol.", bcBytes)
+	pw.family("silo_buildcache_project_hits_total", "counter", "Remote build cache hits of a namespace's jobs since server start.", bcProjHits)
+	pw.family("silo_buildcache_project_misses_total", "counter", "Remote build cache misses of a namespace's jobs since server start.", bcProjMisses)
+	pw.family("silo_buildcache_project_bytes", "gauge", "Size of a namespace's build cache entries on disk in bytes per protocol.", bcProjBytes)
 
 	pw.family("silo_memo_hits_total", "counter", "Skipped CI steps (silo memo hits) per project.", memoHits)
 	pw.family("silo_memo_misses_total", "counter", "Executed CI steps (silo memo misses) per project.", memoMisses)

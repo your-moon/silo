@@ -241,12 +241,13 @@ open to local compilation if the server is unreachable). See [build-cache.md](bu
 | `--dir DIR` | `$SILO_GO_CACHE_DIR`, else `$GOCACHE/silo-prog` or temp dir | Local L1 cache directory. |
 | `--server URL` | `$SILO_URL` | Pool server URL (empty: local L1 only). |
 | `--read-only` | `$SILO_GO_CACHE_READONLY` | Fetch remote hits without uploading new entries (for untrusted branches). |
+| `--stats` | `$SILO_GO_CACHE_STATS` | Log one JSON line to stderr at the end: local and remote hits, misses, uploads, dropped uploads, bytes. |
 
 ### `silo hook`
 
 Turns the pool server's caches on for every job of a runner, without a change to any project. See
-[build-cache.md](build-cache.md#every-job-of-a-runner-silo-hook). Both commands always exit 0: a job never fails
-because of its cache. Stdout has only `export` lines; diagnostics are JSON lines on stderr and never hold the token.
+[build-cache.md](build-cache.md#every-job-of-a-runner-silo-hook). All of them always exit 0: a job never fails
+because of its cache. Stdout has only what the job evals; diagnostics are JSON lines on stderr and never hold the token.
 
 `silo hook env` is for the runner's `pre_build_script`: `eval "$(/usr/local/bin/silo hook env)"`. It looks at the files
 in the root of the work tree and prints the variables that point each tool it finds at the pool server. It prints
@@ -261,6 +262,27 @@ nothing without a server URL or a token, and it leaves a tool alone that the job
 | `--gradle-ro-cache DIR` | `/var/lib/silo/gradle-ro/current` if present | Read-only Gradle dependency cache, exported as `GRADLE_RO_DEP_CACHE` when the directory exists. |
 | `--go-cache-dir DIR` | none | Sets `SILO_GO_CACHE_DIR`, the local cache directory of `silo gocacheprog`. |
 | `--read-only` | off | Sets `SILO_GO_CACHE_READONLY=1`: read the Go cache without uploading. The other tools still upload. |
+
+`silo hook docker-args` is for a job that calls `docker run` itself: it prints, as one line of quoted shell words, the
+flags that give the container the same caches. Use it through `eval`, and never as a bare `$(...)`:
+
+```sh
+eval "set -- $(silo hook docker-args)"
+docker run --rm "$@" golang:1.25 go test ./...
+```
+
+The token's value is never printed: the flags are `-e CI_JOB_TOKEN` and, for sccache and Turborepo,
+`-e TURBO_TOKEN="${CI_JOB_TOKEN}"`, or `-e TURBO_TOKEN` when the job has exported that. See
+[build-cache.md](build-cache.md#containers-a-job-starts-itself-silo-hook-docker-args) for what this means for `ps`. It takes the
+flags of `silo hook env`, with these differences:
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--silo-bin PATH` | this executable, on Linux | The binary of the host that is mounted into the container. |
+| `--gradle-ro-cache DIR` | `$GRADLE_RO_DEP_CACHE`, else as above | Mounted read-only at `/gradle-ro`. |
+| `--go-cache-dir DIR` | none | Directory of the host that is mounted as the container's Go cache directory. |
+| `--container-silo PATH` | `/usr/local/bin/silo` | Where the binary is in the container. |
+| `--container-go-cache DIR` | `/tmp/silo-gocache` | `SILO_GO_CACHE_DIR` in the container. |
 
 `silo hook post-build` is for `post_build_script`: it drops the [`silo db`](db.md) leases of `$CI_JOB_ID`, and does
 nothing on a host without the engine.

@@ -102,21 +102,30 @@ func (s *Service) put(w http.ResponseWriter, r *http.Request, proto, key string)
 	if !ok {
 		return
 	}
-	var body io.Reader = r.Body
-	size := r.ContentLength
-	isGzip := strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip")
-	if isGzip {
-		gz, err := gzip.NewReader(r.Body)
-		if err != nil {
-			http.Error(w, "bad gzip body", http.StatusBadRequest)
-			return
-		}
-		defer gz.Close()
-		body, size = gz, -1
+	body, size, isGzip, err := requestBody(r)
+	if err != nil {
+		http.Error(w, "bad gzip body", http.StatusBadRequest)
+		return
 	}
-	switch err := s.Store.Put(p.WriteIdent(), proto, key, body, size); {
-	case err == nil:
-		w.WriteHeader(http.StatusCreated)
+	if err := s.Store.Put(p.WriteIdent(), proto, key, body, size); err != nil {
+		storeError(w, err, isGzip)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+// requestBody is the uncompressed body of a write and its size, -1 when that is not known.
+func requestBody(r *http.Request) (body io.Reader, size int64, isGzip bool, err error) {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+		return r.Body, r.ContentLength, false, nil
+	}
+	gz, err := gzip.NewReader(r.Body)
+	return gz, -1, true, err
+}
+
+// storeError answers a write that Store.Put refused or could not finish.
+func storeError(w http.ResponseWriter, err error, isGzip bool) {
+	switch {
 	case errors.Is(err, ErrTooLarge):
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrBadName):

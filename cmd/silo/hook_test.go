@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/your-moon/silo/internal/buildcache"
 )
 
 const hookToken = "glcbt-very-secret"
@@ -20,7 +22,7 @@ const hookToken = "glcbt-very-secret"
 func hookJob(t *testing.T, files ...string) string {
 	t.Helper()
 	for _, n := range []string{"SILO_URL", "GOCACHEPROG", "GRADLE_USER_HOME", "GRADLE_RO_DEP_CACHE", "RUSTC_WRAPPER", "SCCACHE_WEBDAV_ENDPOINT",
-		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV"} {
+		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV", "SILO_GO_CACHE_READONLY", "SILO_GO_CACHE_STATS"} {
 		t.Setenv(n, "")
 	}
 	dir := t.TempDir()
@@ -322,6 +324,176 @@ func TestHookLogFieldsAndUnknownCommand(t *testing.T) {
 		}
 		if line["request_id"] != "77" {
 			t.Errorf("%v", line)
+		}
+	}
+}
+
+// dockerArgv runs a job script that uses `silo hook docker-args` and returns the arguments a docker in PATH got
+// after "run", and what the token variables were for it.
+func dockerArgv(t *testing.T, script string, args ...string) (argv []string, out, errs string) {
+	t.Helper()
+	var o, e bytes.Buffer
+	cmdHook(append([]string{"docker-args"}, args...), &o, &e)
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nshift\nprintf '%s\\0' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "silo"), []byte("#!/bin/sh\nprintf '%s' \"$HOOK_OUT\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := exec.Command("sh", "-euc", script)
+	c.Env = append(os.Environ(), "HOOK_OUT="+o.String(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	b, err := c.Output()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, o.String())
+	}
+	if n := strings.Count(o.String(), "\n"); n > 1 || o.Len() > 0 && n != 1 {
+		t.Errorf("want one line: %q", o.String())
+	}
+	if strings.Contains(o.String()+e.String(), hookToken) {
+		t.Errorf("the token is printed:\n%s%s", o.String(), e.String())
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), o.String(), e.String()
+}
+
+const (
+	dockerSet  = `eval "set -- $(silo hook docker-args)"; docker run "$@" image 'a  b' '$HOME'`
+	dockerEval = `eval "docker run $(silo hook docker-args) image 'a  b' '\$HOME'"`
+)
+
+func TestHookDockerArgsEveryLanguage(t *testing.T) {
+	hookJob(t, "go.mod", "Cargo.toml", "turbo.json", "build.gradle")
+	url, ro := cacheServer(t), t.TempDir()
+	bin := fakeExe(t, filepath.Join(t.TempDir(), "it's my tools", "silo"))
+	want := []string{
+		"-v", bin + ":/usr/local/bin/silo:ro", "-e", "SILO_URL=" + url, "-e", "CI_JOB_TOKEN",
+		"-e", "GOCACHEPROG=/usr/local/bin/silo gocacheprog", "-e", "SILO_GO_CACHE_DIR=/tmp/silo-gocache",
+		"-v", ro + ":/gradle-ro:ro", "-e", "GRADLE_RO_DEP_CACHE=/gradle-ro",
+		"-e", "SCCACHE_WEBDAV_ENDPOINT=" + url + "/sccache", "-e", "SCCACHE_WEBDAV_USERNAME=silo", "-e", "SCCACHE_WEBDAV_PASSWORD=" + hookToken,
+		"-e", "TURBO_API=" + url, "-e", "TURBO_TEAM=silo", "-e", "TURBO_TOKEN=" + hookToken,
+		"image", "a  b", "$HOME",
+	}
+	for _, script := range []string{dockerSet, dockerEval} {
+		got, out, _ := dockerArgv(t, script, "--server", url+"/", "--silo-bin", bin, "--gradle-ro-cache", ro)
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s\ngot  %q\nwant %q", script, got, want)
+		}
+		if !strings.Contains(out, `-e TURBO_TOKEN="${CI_JOB_TOKEN}"`) {
+			t.Errorf("%s", out)
+		}
+	}
+}
+
+// With the runner's pre_build_script the job's environment is hook env's own work.
+func TestHookDockerArgsAfterHookEnv(t *testing.T) {
+	hookJob(t, "go.mod", "Cargo.toml", "turbo.json", "build.gradle")
+	url, ro := cacheServer(t), t.TempDir()
+	bin := fakeExe(t, filepath.Join(t.TempDir(), "silo"))
+	hookGradleRO = ro
+	vars := []string{"GOCACHEPROG", "SCCACHE_WEBDAV_ENDPOINT", "SCCACHE_WEBDAV_PASSWORD", "TURBO_API", "TURBO_TEAM", "TURBO_TOKEN", "GRADLE_RO_DEP_CACHE"}
+	env, _, _ := evalHook(t, []string{"env", "--server", url, "--silo-bin", bin}, vars...)
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	argv, _, _ := dockerArgv(t, dockerSet, "--server", url, "--silo-bin", bin)
+	got := strings.Join(argv, "\n")
+	for _, want := range []string{"GOCACHEPROG=/usr/local/bin/silo gocacheprog", "SCCACHE_WEBDAV_ENDPOINT=" + url + "/sccache", "TURBO_API=" + url, ro + ":/gradle-ro:ro"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	}
+	// docker reads them from its environment, so the token is not in its command line either
+	if !strings.Contains(got, "-e\nTURBO_TOKEN\n") || !strings.Contains(got, "-e\nSCCACHE_WEBDAV_PASSWORD\n") || strings.Contains(got, hookToken) {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestHookDockerArgsFlags(t *testing.T) {
+	hookJob(t, "go.mod")
+	bin := fakeExe(t, filepath.Join(t.TempDir(), "silo"))
+	cache := filepath.Join(t.TempDir(), "go cache")
+	base := []string{"--server", "http://silo:1", "--silo-bin", bin}
+	t.Setenv("SILO_GO_CACHE_STATS", "1")
+	argv, _, _ := dockerArgv(t, dockerSet, append(base, "--container-silo", "/opt/my silo", "--container-go-cache", "/c", "--go-cache-dir", cache, "--read-only")...)
+	want := []string{"-v", bin + ":/opt/my silo:ro", "-e", "SILO_URL=http://silo:1", "-e", "CI_JOB_TOKEN", "-e", "GOCACHEPROG='/opt/my silo' gocacheprog",
+		"-v", cache + ":/c", "-e", "SILO_GO_CACHE_DIR=/c", "-e", "SILO_GO_CACHE_READONLY=1", "-e", "SILO_GO_CACHE_STATS=1", "-e", "CI_JOB_ID", "image", "a  b", "$HOME"}
+	if strings.Join(argv, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got  %q\nwant %q", argv, want)
+	}
+	if fi, err := os.Stat(cache); err != nil || !fi.IsDir() {
+		t.Errorf("docker would make the directory for root: %v", err)
+	}
+	// docker refuses these, and the job would stop
+	_, out, errs := dockerArgv(t, dockerSet, append(base, "--container-silo", "silo", "--container-go-cache", "/a:b")...)
+	if !strings.Contains(out, bin+":/usr/local/bin/silo:ro") || !strings.Contains(out, "SILO_GO_CACHE_DIR=/tmp/silo-gocache") || strings.Count(errs, "hook_container_path_ignored") != 2 {
+		t.Errorf("%s%s", out, errs)
+	}
+}
+
+func TestHookDockerArgsFailsOpen(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no server": nil, "no token": {"--server", "http://silo:1", "--token", ""}, "not a URL": {"--server", "silo; rm -rf /"},
+		"bad flag": {"--server", "http://silo:1", "--nope"}, "help": {"--help"},
+	} {
+		hookJob(t, "go.mod")
+		if argv, out, _ := dockerArgv(t, dockerSet, args...); out != "" || len(argv) != 3 {
+			t.Errorf("%s: %q", name, argv)
+		}
+	}
+
+	// a mount or a GOCACHEPROG that can not work would stop the container or the build
+	hookJob(t, "go.mod", "Cargo.toml", "build.gradle")
+	colon := fakeExe(t, filepath.Join(t.TempDir(), "a:b", "silo"))
+	dead := httptest.NewServer(http.NotFoundHandler())
+	defer dead.Close()
+	for _, bin := range []string{"/no/such/silo", colon} {
+		_, out, errs := dockerArgv(t, dockerSet, "--server", dead.URL, "--silo-bin", bin, "--gradle-ro-cache", filepath.Dir(colon))
+		if out != "-e SILO_URL="+dead.URL+" -e CI_JOB_TOKEN\n" {
+			t.Errorf("%s", out)
+		}
+		for _, want := range []string{"hook_silo_binary_unusable", "hook_gradle_ro_skipped", "hook_sccache_skipped"} {
+			if !strings.Contains(errs, want) {
+				t.Errorf("no %s in %s", want, errs)
+			}
+		}
+	}
+	oldOS := hookGOOS
+	defer func() { hookGOOS = oldOS }()
+	self, _ := os.Executable()
+	for goos, mounted := range map[string]bool{"linux": true, "darwin": false} {
+		hookGOOS = goos
+		if _, out, _ := dockerArgv(t, dockerSet, "--server", dead.URL); strings.Contains(out, self) != mounted || strings.Contains(out, "GOCACHEPROG") != mounted {
+			t.Errorf("%s: %s", goos, out)
+		}
+	}
+}
+
+func TestHookDockerArgsLeavesTheJobsOwnCachesAlone(t *testing.T) {
+	hookJob(t, "go.mod", "Cargo.toml", "turbo.json")
+	url := cacheServer(t)
+	bin := fakeExe(t, filepath.Join(t.TempDir(), "silo"))
+	t.Setenv("GOCACHEPROG", "mine")
+	t.Setenv("SCCACHE_WEBDAV_ENDPOINT", "http://own")
+	t.Setenv("TURBO_TOKEN", "own")
+	_, out, _ := dockerArgv(t, dockerSet, "--server", url, "--silo-bin", bin)
+	if want := "-v " + bin + ":/usr/local/bin/silo:ro -e SILO_URL=" + url + " -e CI_JOB_TOKEN\n"; out != want {
+		t.Errorf("%swant %s", out, want)
+	}
+}
+
+func TestGoCacheStatsLine(t *testing.T) {
+	hookJob(t)
+	var b bytes.Buffer
+	logGoCacheStats(&b, buildcache.GoCacheProgStats{L1Hits: 420, L2Hits: 180, Misses: 12, Uploaded: 12, BytesUp: 1468006})
+	var line map[string]any
+	if err := json.Unmarshal(b.Bytes(), &line); err != nil || strings.Count(b.String(), "\n") != 1 {
+		t.Fatalf("%v: %q", err, b.String())
+	}
+	for k, want := range map[string]any{"message": "gocacheprog_stats", "logger": "gocacheprog", "request_id": "77", "service": "silo", "level": "INFO",
+		"summary": "silo gocacheprog: 420 local hits, 180 remote hits, 12 misses, 12 uploaded (1.4 MiB)", "local_hits": 420.0, "remote_hits": 180.0, "bytes_up": 1468006.0} {
+		if line[k] != want {
+			t.Errorf("%s = %v, want %v", k, line[k], want)
 		}
 	}
 }

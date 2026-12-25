@@ -229,10 +229,10 @@ func TestGoCacheProgRoundTripAcrossTwoHosts(t *testing.T) {
 		t.Fatalf("host2 disk file mismatch: err=%v got=%q", err, gotBytes)
 	}
 
-	// Verify server actually served both action index and output blob.
+	// One lookup is one hit or one miss, though it reads the action and the output.
 	for _, st := range svc.Store.Stats() {
-		if st.Proto == GoProto && st.Hits < 2 {
-			t.Fatalf("expected >=2 remote hits (action + output), got %+v", st)
+		if st.Proto == GoProto && (st.Hits != 1 || st.Misses != 1) {
+			t.Fatalf("expected 1 miss (host1) and 1 hit (host2), got %+v", st)
 		}
 	}
 }

@@ -2,7 +2,6 @@ package buildcache
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/your-moon/silo/internal/units"
 )
 
 // GoCacheProgOpts configures the Go GOCACHEPROG helper (silo gocacheprog).
@@ -32,7 +33,41 @@ type GoCacheProgOpts struct {
 	Workers   int
 	DrainWait time.Duration
 	Now       func() time.Time
+	// OnClose gets the totals after the uploads are drained and before "close" is answered: the go command ends
+	// the helper as soon as it has that answer.
+	OnClose func(GoCacheProgStats)
 }
+
+// GoCacheProgStats is what one helper process did. Bytes are of the outputs, uncompressed.
+type GoCacheProgStats struct {
+	L1Hits    int64 // answered from Dir
+	L2Hits    int64 // answered by the server
+	Misses    int64
+	Uploaded  int64 // actions the server has stored
+	Dropped   int64 // actions not uploaded: the queue was full, the server refused or DrainWait was over
+	BytesUp   int64
+	BytesDown int64
+}
+
+func (s GoCacheProgStats) String() string {
+	out := fmt.Sprintf("silo gocacheprog: %d local hits, %d remote hits, %d misses, %d uploaded (%s)",
+		s.L1Hits, s.L2Hits, s.Misses, s.Uploaded, units.Human(s.BytesUp))
+	if s.BytesDown > 0 {
+		out += ", " + units.Human(s.BytesDown) + " downloaded"
+	}
+	if s.Dropped > 0 {
+		out += fmt.Sprintf(", %d dropped", s.Dropped)
+	}
+	return out
+}
+
+const (
+	defaultWorkers   = 16
+	defaultDrainWait = 30 * time.Second
+	// uploadQueue holds the puts of a large build while the workers catch up; an item is a few hundred bytes,
+	// the output itself stays on disk.
+	uploadQueue = 4096
+)
 
 type progRequest struct {
 	ID       int64  `json:"ID"`
@@ -63,6 +98,7 @@ type uploadItem struct {
 	aidHex  string
 	oidHex  string
 	outPath string
+	meta    goActionMeta
 	metaRaw []byte
 }
 
@@ -81,10 +117,10 @@ func RunGoCacheProg(ctx context.Context, opts GoCacheProgOpts, in io.Reader, out
 	opts.Dir = absDir
 	opts.Server = strings.TrimRight(opts.Server, "/")
 	if opts.Workers <= 0 {
-		opts.Workers = 8
+		opts.Workers = defaultWorkers
 	}
 	if opts.Client == nil {
-		// DefaultTransport caps MaxIdleConnsPerHost at 2, which forces 6 of 8 workers to churn TCP
+		// DefaultTransport caps MaxIdleConnsPerHost at 2, which forces most workers to churn TCP
 		// connections on every object. Size the pool to match Workers so keep-alive connections are reused.
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.MaxIdleConns = opts.Workers * 4
@@ -94,7 +130,7 @@ func RunGoCacheProg(ctx context.Context, opts GoCacheProgOpts, in io.Reader, out
 		opts.Client = &http.Client{Transport: tr, Timeout: 30 * time.Second}
 	}
 	if opts.DrainWait <= 0 {
-		opts.DrainWait = 15 * time.Second
+		opts.DrainWait = defaultDrainWait
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -104,9 +140,11 @@ func RunGoCacheProg(ctx context.Context, opts GoCacheProgOpts, in io.Reader, out
 		opts:     opts,
 		enc:      json.NewEncoder(out),
 		uploaded: map[string]bool{},
-		uploads:  make(chan uploadItem, 256),
+		uploads:  make(chan uploadItem, uploadQueue),
 		sem:      make(chan struct{}, opts.Workers),
 	}
+	p.upCtx, p.upCancel = context.WithCancel(context.Background())
+	defer p.upCancel()
 	if p.canUpload() {
 		for range opts.Workers {
 			p.upWG.Add(1)
@@ -180,7 +218,13 @@ type goCacheProg struct {
 	upWG    sync.WaitGroup
 	upOnce  sync.Once
 
+	upCtx    context.Context // ends the uploads that are left when DrainWait is over
+	upCancel context.CancelFunc
+
 	oldServer atomic.Bool // the server has no /go/cache/action/: ask for action and output one after the other
+	oldPut    atomic.Bool // the server does not take a PUT there: send output and action one after the other
+
+	l1Hits, l2Hits, misses, uploadedN, dropped, bytesUp, bytesDown atomic.Int64
 
 	upMu     sync.Mutex
 	uploaded map[string]bool // output hex IDs already confirmed on server in this process
@@ -198,6 +242,9 @@ func (p *goCacheProg) send(resp progResponse) error {
 func (p *goCacheProg) stopUploads() {
 	p.upOnce.Do(func() {
 		close(p.uploads)
+		if p.opts.OnClose != nil {
+			defer func() { p.opts.OnClose(p.stats()) }()
+		}
 		if !p.canUpload() {
 			return
 		}
@@ -209,8 +256,15 @@ func (p *goCacheProg) stopUploads() {
 		select {
 		case <-done:
 		case <-time.After(p.opts.DrainWait):
+			p.upCancel() // the rest fails at once and is counted as dropped
+			<-done
 		}
 	})
+}
+
+func (p *goCacheProg) stats() GoCacheProgStats {
+	return GoCacheProgStats{L1Hits: p.l1Hits.Load(), L2Hits: p.l2Hits.Load(), Misses: p.misses.Load(), Uploaded: p.uploadedN.Load(),
+		Dropped: p.dropped.Load(), BytesUp: p.bytesUp.Load(), BytesDown: p.bytesDown.Load()}
 }
 
 func (p *goCacheProg) actionPath(aidHex string) string {
@@ -243,21 +297,22 @@ func writeFileAtomic(dst string, data []byte) error {
 }
 
 func (p *goCacheProg) handleGet(ctx context.Context, req progRequest) {
-	if len(req.ActionID) < 2 {
-		_ = p.send(progResponse{ID: req.ID, Miss: true})
-		return
-	}
-	aidHex := hex.EncodeToString(req.ActionID)
-	if resp, ok := p.localGet(req.ID, aidHex); ok {
-		_ = p.send(resp)
-		return
-	}
-	if p.canFetch() {
-		if resp, ok := p.remoteGet(ctx, req.ID, aidHex); ok {
+	if len(req.ActionID) >= 2 {
+		aidHex := hex.EncodeToString(req.ActionID)
+		if resp, ok := p.localGet(req.ID, aidHex); ok {
+			p.l1Hits.Add(1)
 			_ = p.send(resp)
 			return
 		}
+		if p.canFetch() {
+			if resp, ok := p.remoteGet(ctx, req.ID, aidHex); ok {
+				p.l2Hits.Add(1)
+				_ = p.send(resp)
+				return
+			}
+		}
 	}
+	p.misses.Add(1)
 	_ = p.send(progResponse{ID: req.ID, Miss: true})
 }
 
@@ -369,6 +424,8 @@ func (p *goCacheProg) finishGet(id int64, aidHex string, meta goActionMeta, fetc
 		_ = os.Chtimes(op, now, now)
 	} else if !fetch(op) {
 		return progResponse{}, false
+	} else {
+		p.bytesDown.Add(meta.Size)
 	}
 	_ = writeFileAtomic(p.actionPath(aidHex), raw)
 	p.markUploaded(meta.OutputID)
@@ -411,9 +468,10 @@ func (p *goCacheProg) handlePut(req progRequest, body []byte) {
 	}
 	if p.canUpload() {
 		select {
-		case p.uploads <- uploadItem{aidHex: aidHex, oidHex: oidHex, outPath: op, metaRaw: metaRaw}:
+		case p.uploads <- uploadItem{aidHex: aidHex, oidHex: oidHex, outPath: op, meta: meta, metaRaw: metaRaw}:
 		default:
 			// Queue full: skip remote upload rather than stalling the local Go build.
+			p.dropped.Add(1)
 		}
 	}
 }
@@ -430,25 +488,78 @@ func (p *goCacheProg) markUploaded(oidHex string) {
 	p.upMu.Unlock()
 }
 
+// forgetUploaded is for an output the server turned out not to have any more.
+func (p *goCacheProg) forgetUploaded(oidHex string) {
+	p.upMu.Lock()
+	delete(p.uploaded, oidHex)
+	p.upMu.Unlock()
+}
+
 func (p *goCacheProg) uploadWorker() {
 	defer p.upWG.Done()
 	for it := range p.uploads {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		p.uploadOne(ctx, it)
+		if p.upCtx.Err() != nil { // do not even compress it
+			p.dropped.Add(1)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(p.upCtx, 20*time.Second)
+		if p.uploadOne(ctx, it) {
+			p.uploadedN.Add(1)
+		} else {
+			p.dropped.Add(1)
+		}
 		cancel()
 	}
 }
 
-func (p *goCacheProg) uploadOne(ctx context.Context, it uploadItem) {
+// uploadOne stores an action and its output with one request, or with up to three on a server that is too old.
+func (p *goCacheProg) uploadOne(ctx context.Context, it uploadItem) bool {
+	if !p.oldServer.Load() && !p.oldPut.Load() {
+		ok, old := p.uploadAction(ctx, it)
+		if !old {
+			return ok
+		}
+		p.oldPut.Store(true)
+	}
 	if !p.isUploaded(it.oidHex) {
 		if !p.httpHead(ctx, it.oidHex+".o") {
-			if !p.httpPutFile(ctx, it.oidHex+".o", it.outPath) {
-				return // never publish an action pointing to a missing output blob
+			if !stored(p.httpPutFile(ctx, it.oidHex+".o", it.outPath, nil)) {
+				return false // never publish an action pointing to a missing output blob
 			}
+			p.bytesUp.Add(it.meta.Size)
 		}
 		p.markUploaded(it.oidHex)
 	}
-	_ = p.httpPutBytes(ctx, it.aidHex+".a", it.metaRaw)
+	return stored(p.httpPut(ctx, it.aidHex+".a", bytes.NewReader(it.metaRaw), int64(len(it.metaRaw)), nil))
+}
+
+// uploadAction is the single request; it takes a second one when the server lost an output it had. old is set
+// when the server does not know the endpoint.
+func (p *goCacheProg) uploadAction(ctx context.Context, it uploadItem) (ok, old bool) {
+	hdr := http.Header{}
+	hdr.Set(hdrOutputID, it.oidHex)
+	hdr.Set(hdrOutputSize, strconv.FormatInt(it.meta.Size, 10))
+	hdr.Set(hdrOutputTime, it.meta.Time.Format(time.RFC3339Nano))
+	key := "action/" + it.aidHex
+	unknown := func(status int) bool {
+		return status == http.StatusNotFound || status == http.StatusMethodNotAllowed
+	}
+	if p.isUploaded(it.oidHex) {
+		has := hdr.Clone()
+		has.Set(hdrHasOutput, "1")
+		status := p.httpPut(ctx, key, http.NoBody, 0, has)
+		if status != http.StatusPreconditionFailed {
+			return stored(status), unknown(status)
+		}
+		p.forgetUploaded(it.oidHex)
+	}
+	status := p.httpPutFile(ctx, key, it.outPath, hdr)
+	if !stored(status) {
+		return false, unknown(status)
+	}
+	p.markUploaded(it.oidHex)
+	p.bytesUp.Add(it.meta.Size)
+	return true, false
 }
 
 func (p *goCacheProg) newReq(ctx context.Context, method, key string, body io.Reader) (*http.Request, error) {
@@ -528,94 +639,70 @@ func saveBody(body io.Reader, dst string, wantSize int64) bool {
 	return os.Rename(tmpPath, dst) == nil
 }
 
-func (p *goCacheProg) httpPutBytes(ctx context.Context, key string, data []byte) bool {
-	req, err := p.newReq(ctx, http.MethodPut, key, bytes.NewReader(data))
+func stored(status int) bool { return status == http.StatusCreated || status == http.StatusOK }
+
+// httpPut returns the status of the answer, 0 when there was none. size is -1 when it is not known.
+func (p *goCacheProg) httpPut(ctx context.Context, key string, body io.Reader, size int64, hdr http.Header) int {
+	req, err := p.newReq(ctx, http.MethodPut, key, body)
 	if err != nil {
-		return false
+		return 0
 	}
-	req.ContentLength = int64(len(data))
+	req.ContentLength = size
+	for k, v := range hdr {
+		req.Header[k] = v
+	}
 	resp, err := p.opts.Client.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
+	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 	resp.Body.Close()
-	return resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK
+	return resp.StatusCode
 }
 
 const gzipBufferLimit = 4 << 20
 
-func (p *goCacheProg) httpPutFile(ctx context.Context, key, src string) bool {
+// httpPutFile is httpPut of the file src, gzip-compressed when that makes it smaller.
+func (p *goCacheProg) httpPutFile(ctx context.Context, key, src string, hdr http.Header) int {
 	f, err := os.Open(src)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return false
+		return 0
 	}
 	size := fi.Size()
-	var (
-		body      io.Reader = f
-		bodyLen   int64     = size
-		gzipped   bool
-		pipeClose func()
-	)
+	gzHdr := hdr.Clone()
+	if gzHdr == nil {
+		gzHdr = http.Header{}
+	}
+	gzHdr.Set("Content-Encoding", "gzip")
 	switch {
-	case size >= gzipMinBytes && size <= gzipBufferLimit:
-		var buf bytes.Buffer
-		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-		if err == nil {
-			_, cErr := io.Copy(gz, f)
-			if cErr == nil && gz.Close() == nil && int64(buf.Len()) < size {
-				body = bytes.NewReader(buf.Bytes())
-				bodyLen = int64(buf.Len())
-				gzipped = true
-			} else if _, serr := f.Seek(0, io.SeekStart); serr != nil {
-				return false
-			}
-		}
+	case size == 0:
+		return p.httpPut(ctx, key, http.NoBody, 0, hdr)
 	case size > gzipBufferLimit:
 		pr, pw := io.Pipe()
+		defer pr.Close()
 		go func() {
-			gz, err := gzip.NewWriterLevel(pw, gzip.BestSpeed)
-			if err != nil {
-				_ = pw.CloseWithError(err)
-				return
-			}
-			_, err = io.Copy(gz, f)
-			if cerr := gz.Close(); err == nil {
-				err = cerr
-			}
+			_, err := gzipTo(pw, f)
 			_ = pw.CloseWithError(err)
 		}()
-		body = pr
-		bodyLen = -1
-		gzipped = true
-		pipeClose = func() { _ = pr.Close() }
+		return p.httpPut(ctx, key, pr, -1, gzHdr)
+	case size >= gzipMinBytes:
+		var buf bytes.Buffer
+		if _, err := gzipTo(&buf, f); err == nil && int64(buf.Len()) < size {
+			return p.httpPut(ctx, key, bytes.NewReader(buf.Bytes()), int64(buf.Len()), gzHdr)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return 0
+		}
 	}
-	if pipeClose != nil {
-		defer pipeClose()
-	}
-	req, err := p.newReq(ctx, http.MethodPut, key, body)
-	if err != nil {
-		return false
-	}
-	if bodyLen >= 0 {
-		req.ContentLength = bodyLen
-	}
-	if gzipped {
-		req.Header.Set("Content-Encoding", "gzip")
-	}
-	resp, err := p.opts.Client.Do(req)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusOK
+	return p.httpPut(ctx, key, f, size, hdr)
 }
 
 // GoCacheProgUsage formats a short help line for CLI usage output.
 func GoCacheProgUsage() string {
-	return fmt.Sprintf("GOCACHEPROG=\"silo gocacheprog\" (reads SILO_URL, CI_JOB_TOKEN, SILO_GO_CACHE_DIR, SILO_GO_CACHE_READONLY)")
+	return "GOCACHEPROG=\"silo gocacheprog\" (reads SILO_URL, CI_JOB_TOKEN, SILO_GO_CACHE_DIR, SILO_GO_CACHE_READONLY, SILO_GO_CACHE_STATS)"
 }

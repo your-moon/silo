@@ -107,8 +107,8 @@ func TestStoreCompressesOnlyWhatShrinks(t *testing.T) {
 					t.Fatal("body changed")
 				}
 				onlyFile(t, s, p)
-				if u := s.walk()["go"]; u.entries != 1 || u.bytes != int64(len(disk)) || s.use["go"] != u {
-					t.Fatalf("usage kept %+v, walked %+v, on disk %d", s.use["go"], u, len(disk))
+				if u := s.walk()[nsProto{"p1", "go"}]; u.entries != 1 || u.bytes != int64(len(disk)) || s.use[nsProto{"p1", "go"}] != u {
+					t.Fatalf("usage kept %+v, walked %+v, on disk %d", s.use[nsProto{"p1", "go"}], u, len(disk))
 				}
 			}
 		})

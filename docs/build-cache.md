@@ -41,7 +41,7 @@ a hit, counters per protocol). Each tool's protocol is a thin adapter over it:
 | tool | routes | stored as |
 | --- | --- | --- |
 | Gradle | `GET\|HEAD\|PUT /gradle/cache/<key>` | `gradle` |
-| Go | `GET\|HEAD\|PUT /go/cache/<key>`, `GET /go/cache/action/<action id>` | `go` |
+| Go | `GET\|HEAD\|PUT /go/cache/<key>`, `GET\|PUT /go/cache/action/<action id>` | `go` |
 | Turborepo | `GET\|HEAD\|PUT /v8/artifacts/<hash>`, `GET /v8/artifacts/status` | `turbo` |
 | sccache | `GET\|HEAD\|PUT\|MKCOL\|PROPFIND /sccache/<path>` | `sccache` |
 | Bazel, plain HTTP | `GET\|HEAD\|PUT /cas/<key>` and `/ac/<key>` | `cas` |
@@ -68,6 +68,12 @@ A read that cannot be answered for any reason (bad token, GitLab down, store err
 write is never dropped silently: 401 for a refused token, 413 over the entry cap, 503 when GitLab cannot be asked,
 500 for a store error; the tool logs it and keeps building. The pool page has a "Build cache" section with one row
 per protocol: entries and size on disk, hits, misses, hit rate and stores since the server started.
+
+`/metrics` has the same per protocol (`silo_buildcache_*{proto}`) and, per project, `silo_buildcache_project_hits_total`,
+`silo_buildcache_project_misses_total` and `silo_buildcache_project_bytes`, with the labels `namespace` (`p<id>`, or
+`p<id>_branch`) and `proto`. A lookup counts for the namespace of the job that asked, also when the default branch's
+entry answered it, so the hit rate of `p<id>_branch` is what the branches saw. Lookups with a token GitLab refused are
+only in the numbers per protocol.
 
 **Compression.** An entry of 1 KiB or more is stored gzip-compressed when that makes it smaller; one that is
 compressed already (most Gradle, Turborepo and sccache entries) is stored as it is. It stays one file, which starts
@@ -100,7 +106,8 @@ hex buckets):
 GOCACHEPROG="silo gocacheprog" go test ./...
 ```
 
-Inside a Go container on a shell runner, mount the static binary and pass `SILO_URL` and `CI_JOB_TOKEN`:
+Inside a Go container on a shell runner, mount the static binary and pass `SILO_URL` and `CI_JOB_TOKEN`;
+[`silo hook docker-args`](#containers-a-job-starts-itself-silo-hook-docker-args) prints these flags:
 
 ```sh
 docker run --rm -v /usr/local/bin/silo:/usr/local/bin/silo:ro \
@@ -112,7 +119,29 @@ Local hits stay on disk (sub-millisecond); misses pull from the pool server over
 the wire, so runners share one Go build and test cache without NFS/virtiofs. A lookup is one request: `GET
 /go/cache/action/<action id>` answers with the output itself and, in `X-Silo-Output-ID`, `X-Silo-Output-Size` and
 `X-Silo-Output-Time`, what the action says about it. A miss is a 404 with `X-Silo-Action-Miss: 1`; from a 404 without
-it the helper learns that the server is older and asks for action and output one after the other. Non-default branches
+it the helper learns that the server is older and asks for action and output one after the other.
+
+An upload is one request too: `PUT /go/cache/action/<action id>` with the output as the body (`Content-Encoding: gzip`
+is taken), `X-Silo-Output-ID`, `X-Silo-Output-Time` (RFC 3339) and, optionally, `X-Silo-Output-Size`, the uncompressed
+size. The answer is 201. An output that the job can read already is not stored again: a branch that compiles what the
+default branch has compiled adds only the action. The other way round is never done, as it would let a branch into the
+default branch's cache. When the helper knows that the server has the output, it sends `X-Silo-Has-Output: 1` and no
+body; 412 then means that the output is gone (evicted) and has to be sent. 409 means that another output is stored
+under this id: send its size, and it is replaced. An older server answers 404 or 405, and the helper goes back to
+storing output and action one after the other.
+
+Uploads run in the background, 16 at a time, from a queue of 4096. What does not fit is not uploaded, so that the build
+never waits; at the end of the build the helper waits up to 30 seconds for the queue. To see what the cache did for a
+job, set `SILO_GO_CACHE_STATS=1` (or `--stats`). Each `go` command then logs one JSON line to stderr, with the numbers as
+fields and in a `summary`:
+
+```
+silo gocacheprog: 420 local hits, 180 remote hits, 12 misses, 12 uploaded (1.4 MiB), 35.2 MiB downloaded
+```
+
+Sizes are uncompressed; an output the server had already counts as 0. `N dropped` at the end is what was not uploaded.
+
+Non-default branches
 and merge-request pipelines are automatically isolated to `p<id>_branch` on write
 while reading through from `p<id>`; you can also set `--read-only` (or `SILO_GO_CACHE_READONLY=1`) to skip remote
 uploads altogether. All remote failures fail open to local compilation.
@@ -180,10 +209,56 @@ Keep the quotes around `$(...)`. An image without the binary only logs that it w
 
 A tool the job has configured itself is left alone (`GOCACHEPROG`, `GRADLE_RO_DEP_CACHE`, `SCCACHE_WEBDAV_ENDPOINT`,
 `RUSTC_WRAPPER` or any `TURBO_*` of these is set). The token is printed as `"${CI_JOB_TOKEN}"`, not as its value.
-Containers a job starts itself (`docker run`) get none of this unless the job passes the variables on.
+Containers a job starts itself (`docker run`) get none of this: see [below](#containers-a-job-starts-itself-silo-hook-docker-args).
 
 `silo hook post-build` drops the job's `silo db` leases. GitLab Runner does not run `post_build_script` after a failed
 script; those leases go when their `--ttl` ends. The flags of both are in the [command reference](cli.md#silo-hook).
+
+### Containers a job starts itself: `silo hook docker-args`
+
+A job of a shell runner that calls `docker run` passes neither its environment nor the `silo` binary on to the
+container. `silo hook docker-args` prints the flags that do, for the tools it finds in the work tree:
+
+```sh
+eval "set -- $(silo hook docker-args)"
+docker run --rm -v "$PWD:/src" -w /src "$@" golang:1.25 go test ./...
+```
+
+The output is shell words, quoted where needed, so it has to go through `eval`; a bare `docker run $(silo hook
+docker-args)` breaks at the space in `GOCACHEPROG`. The form above evals nothing but the flags. The short form
+
+```sh
+eval "docker run --rm $(silo hook docker-args) golang:1.25 go test ./..."
+```
+
+works too, but the shell then expands the rest of the line twice: put a `\` before a `$` that is meant for the container.
+
+| when | flags |
+| --- | --- |
+| always | `-v <silo>:/usr/local/bin/silo:ro -e SILO_URL=<url> -e CI_JOB_TOKEN` |
+| `go.mod` | `-e 'GOCACHEPROG=/usr/local/bin/silo gocacheprog' -e SILO_GO_CACHE_DIR=/tmp/silo-gocache` |
+| `build.gradle`, `settings.gradle` (also `.kts`) | `-v <cache>:/gradle-ro:ro -e GRADLE_RO_DEP_CACHE=/gradle-ro` when the host has the read-only cache |
+| `Cargo.toml` | `-e SCCACHE_WEBDAV_ENDPOINT=... -e SCCACHE_WEBDAV_USERNAME=silo -e SCCACHE_WEBDAV_PASSWORD=...` when the server answers |
+| `turbo.json` | `-e TURBO_API=... -e TURBO_TEAM=silo -e TURBO_TOKEN=...` |
+
+**The token.** Its value is never printed. `-e CI_JOB_TOKEN` has no value: docker takes it from its own environment. sccache
+and Turborepo want it under another name. When the job's environment has it there, as after `silo hook env`, that is
+`-e TURBO_TOKEN` as well. Otherwise it is `-e TURBO_TOKEN="${CI_JOB_TOKEN}"`, which the job's shell fills in, so
+the token is in the command line of `docker run` for as long as that runs, where other users of the host can see it with
+`ps`. To avoid that, run `eval "$(silo hook env)"` first. Do not use `set -x` around either.
+
+What to know about the container:
+
+- It has to reach the server: a `SILO_URL` with `localhost` needs `--network host`.
+- `RUSTC_WRAPPER=sccache` is not set, as only you know whether the image has `sccache`. A Gradle image needs the init
+  script in its `GRADLE_USER_HOME`; when the job has that variable, the script is written there, so mount that directory.
+- The Go cache in the container goes away with it. With `--go-cache-dir DIR` that directory of the host is mounted
+  instead; the container's user must be able to write to it.
+- `SILO_GO_CACHE_READONLY` and `SILO_GO_CACHE_STATS` are passed on when the job has them.
+
+Like the other hooks it exits 0 whatever happens. Without a server URL or a token it prints nothing, and `docker run`
+goes on without a cache. What would stop the container or the build is left out, with a line on stderr: a binary
+that is not there or not for Linux, a path with a colon, a server that does not answer sccache.
 
 ## Read-only dependency cache
 

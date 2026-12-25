@@ -26,6 +26,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	s.route(mux, "/gradle/cache/{key}", GradleProto, "application/vnd.gradle.build-cache-artifact.v1", key)
 	s.route(mux, "/go/cache/{key}", GoProto, octetStream, key)
 	mux.HandleFunc("GET /go/cache/action/{aid}", s.goAction)
+	mux.HandleFunc("PUT /go/cache/action/{aid}", s.goPutAction)
 	s.registerTurbo(mux)
 	s.registerSccache(mux)
 	s.registerCAS(mux)
