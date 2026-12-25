@@ -33,6 +33,8 @@ type fakeJob struct {
 	ProjectID int64
 	Path      string
 	Status    string
+
+	Ref, Default, Source string // branch, the project's default branch, pipeline source; empty: GitLab did not say
 }
 
 func newGitLab(t *testing.T, jobs map[string]fakeJob) *fakeGitLab {
@@ -47,7 +49,7 @@ func newGitLab(t *testing.T, jobs map[string]fakeJob) *fakeGitLab {
 			http.Error(w, `{"message":"401 Unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"id": 1, "status": j.Status, "pipeline": map[string]any{"project_id": j.ProjectID}, "project": map[string]any{"ci_job_token_scope_enabled": false}})
+		json.NewEncoder(w).Encode(map[string]any{"id": 1, "status": j.Status, "ref": j.Ref, "pipeline": map[string]any{"project_id": j.ProjectID, "source": j.Source}, "project": map[string]any{"ci_job_token_scope_enabled": false}})
 	})
 	mux.HandleFunc("GET /api/v4/projects/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.calls.Add(1)
@@ -58,7 +60,7 @@ func newGitLab(t *testing.T, jobs map[string]fakeJob) *fakeGitLab {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"path_with_namespace": j.Path})
+		json.NewEncoder(w).Encode(map[string]any{"path_with_namespace": j.Path, "default_branch": j.Default})
 	})
 	g.Server = httptest.NewServer(mux)
 	t.Cleanup(g.Close)
@@ -81,7 +83,7 @@ func newEnv(t *testing.T, jobs map[string]fakeJob) *env {
 	mux := http.NewServeMux()
 	e.svc.Register(mux)
 	e.srv = httptest.NewServer(mux)
-	t.Cleanup(e.srv.Close)
+	t.Cleanup(func() { e.srv.Close(); e.svc.V.Wait() }) // a lookup's background check still writes to the store
 	return e
 }
 

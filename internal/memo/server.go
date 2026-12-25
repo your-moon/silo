@@ -369,7 +369,7 @@ func (v *Verifier) getJSON(ctx context.Context, url, token string, into any) (in
 	return resp.StatusCode, nil
 }
 
-// Service is the server side of the memo: two routes and the page numbers.
+// Service is the server side of the memo: its routes and the page numbers.
 type Service struct {
 	Store *Store
 	V     *Verifier
@@ -383,10 +383,38 @@ func NewService(dir string, gitlabURL func() string) *Service {
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/memo/{key}", s.get)
 	mux.HandleFunc("POST /api/v1/memo/{key}", s.post)
+	mux.HandleFunc("GET /api/v1/memo/{key}/artifact", s.getArtifact)
+	mux.HandleFunc("PUT /api/v1/memo/{key}/artifact", s.putArtifact)
 }
 
 // ClaimHeader carries the project id the client says it belongs to (CI_PROJECT_ID) on a lookup.
 const ClaimHeader = "Silo-Project-Id"
+
+// ArtifactHeader carries the sha256 of an artifact: on a PUT what the body must hash to, on a GET the one the
+// client's record names.
+const ArtifactHeader = "Silo-Artifact-Sha256"
+
+// artifactTimeout replaces the server's shorter deadline for the transfer of one artifact.
+const artifactTimeout = 5 * time.Minute
+
+// find is the record a verified job may see: its branch namespace first, then the default branch's. Only records
+// with an artifact are ever written to a branch namespace, so for every other step this is one read of p.Ident().
+func (s *Service) find(p Project, key string) (Record, bool) {
+	for _, ns := range p.ReadIdents() {
+		if rec, ok := s.Store.Peek(ns, key); ok {
+			return rec, true
+		}
+	}
+	return Record{}, false
+}
+
+// answerVerified answers a lookup of a verified job and counts it for the project, whatever the namespace.
+func (s *Service) answerVerified(w http.ResponseWriter, p Project, key string) {
+	s.Store.SetLabel(p.Ident(), p.Label)
+	rec, ok := s.find(p, key)
+	s.Store.Count(p.Ident(), rec, ok)
+	s.answer(w, rec, ok)
+}
 
 // get answers 200 with the record, or 404 for every kind of miss: no record, a bad token, GitLab
 // unreachable. A reader that cannot be identified learns nothing and the client runs its command.
@@ -414,9 +442,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "miss", http.StatusNotFound)
 			return
 		}
-		s.Store.SetLabel(p.Ident(), p.Label)
-		rec, ok := s.Store.Get(p.Ident(), key)
-		s.answer(w, rec, ok)
+		s.answerVerified(w, p, key)
 		return
 	}
 	if claimed <= 0 || token == "" {
@@ -425,9 +451,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "miss", http.StatusNotFound)
 			return
 		}
-		s.Store.SetLabel(p.Ident(), p.Label)
-		rec, ok := s.Store.Get(p.Ident(), key)
-		s.answer(w, rec, ok)
+		s.answerVerified(w, p, key)
 		return
 	}
 	if !s.V.Configured() || s.V.IsRefused(token) {
@@ -436,6 +460,23 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	}
 	ident := Project{ID: claimed}.Ident()
 	rec, ok := s.Store.Peek(ident, key)
+	if !ok {
+		// Only a branch has it. A default-branch job must not be given that, and a claim does not say which branch
+		// the job is on, so this one lookup waits for GitLab.
+		branch := Project{ID: claimed, PipelineSource: "merge_request_event"}.WriteIdent()
+		if _, onBranch := s.Store.Peek(branch, key); onBranch {
+			p, err := s.V.Verify(WithClient(r.Context(), ClientAddr(r)), token)
+			if err == nil && p.ID != claimed {
+				s.logMismatch(reqID, claimed, p.ID)
+			}
+			if err != nil || p.ID != claimed {
+				http.Error(w, "miss", http.StatusNotFound)
+				return
+			}
+			s.answerVerified(w, p, key)
+			return
+		}
+	}
 	s.V.Background(ClientAddr(r), token, func(p Project, err error) {
 		switch {
 		case err != nil: // refused or unreachable: nothing is counted, nothing is made
@@ -479,10 +520,113 @@ func newLogger() *slog.Logger {
 }
 
 func (s *Service) logMismatch(id string, claimed, verified int64) {
+	logger.Warn("memo_project_claim_mismatch", "request_id", requestID(id), "claimed_project_id", claimed, "verified_project_id", verified)
+}
+
+func requestID(id string) string {
 	if id == "" {
-		id = "none"
+		return "none"
 	}
-	logger.Warn("memo_project_claim_mismatch", "request_id", id, "claimed_project_id", claimed, "verified_project_id", verified)
+	return id
+}
+
+// writer verifies the job behind a write. When it cannot, it has answered and ok is false.
+func (s *Service) writer(w http.ResponseWriter, r *http.Request) (p Project, ok bool) {
+	p, err := s.V.Verify(WithClient(r.Context(), ClientAddr(r)), r.Header.Get("JOB-TOKEN"))
+	switch {
+	case errors.Is(err, errTokenInvalid):
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+	case errors.Is(err, errTooManyVerifications):
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	}
+	return p, err == nil
+}
+
+// getArtifact sends the outputs of a passed step. Unlike a lookup it always waits for GitLab: this is a build's
+// content, and which namespaces the job may read depends on its branch. Every failure is a miss (404).
+func (s *Service) getArtifact(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !ValidKey(key) {
+		http.Error(w, "miss", http.StatusNotFound)
+		return
+	}
+	p, err := s.V.Verify(WithClient(r.Context(), ClientAddr(r)), r.Header.Get("JOB-TOKEN"))
+	if err != nil {
+		http.Error(w, "miss", http.StatusNotFound)
+		return
+	}
+	// The branch and the default branch can both have this key with different bytes: send the ones the client's
+	// record names.
+	want := r.Header.Get(ArtifactHeader)
+	for _, ns := range p.ReadIdents() {
+		rec, ok := s.Store.Peek(ns, key)
+		if !ok || rec.ArtifactSHA256 == "" || (want != "" && want != rec.ArtifactSHA256) {
+			continue
+		}
+		f, n, err := s.Store.OpenArtifact(ns, key)
+		if err != nil {
+			continue
+		}
+		defer f.Close()
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(artifactTimeout))
+		w.Header().Set("Content-Type", "application/gzip")
+		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+		w.Header().Set(ArtifactHeader, rec.ArtifactSHA256)
+		io.Copy(w, f)
+		return
+	}
+	http.Error(w, "miss", http.StatusNotFound)
+}
+
+// putArtifact stores a step's outputs in the job's own namespace. Nothing is served before the record that names
+// them is posted.
+func (s *Service) putArtifact(w http.ResponseWriter, r *http.Request) {
+	key, sha := r.PathValue("key"), r.Header.Get(ArtifactHeader)
+	if !ValidKey(key) || !ValidKey(sha) { // both are a sha256 in hex
+		http.Error(w, "bad key or "+ArtifactHeader, http.StatusBadRequest)
+		return
+	}
+	p, ok := s.writer(w, r)
+	if !ok {
+		return
+	}
+	if claimed, _ := strconv.ParseInt(r.Header.Get(ClaimHeader), 10, 64); claimed != 0 && claimed != p.ID {
+		http.Error(w, "the artifact names another project than the token's", http.StatusForbidden)
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(artifactTimeout))
+	_ = rc.SetWriteDeadline(time.Now().Add(artifactTimeout))
+	var netErr *bodyError
+	switch err := s.Store.PutArtifact(p.WriteIdent(), key, bodyReader{r.Body}, r.ContentLength, sha); {
+	case err == nil:
+		w.WriteHeader(http.StatusCreated)
+	case errors.Is(err, ErrTooLarge):
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, errArtifactSHA), errors.As(err, &netErr):
+		http.Error(w, "the artifact did not arrive whole", http.StatusBadRequest)
+	default:
+		logger.Error("memo_artifact_store_failed", "request_id", requestID(r.Header.Get("X-Request-Id")), "project_id", p.ID, "error", err)
+		http.Error(w, "store failed", http.StatusInternalServerError)
+	}
+}
+
+// bodyReader marks the errors of reading a request, so that a client that hung up is not taken for a full disk.
+type bodyReader struct{ r io.Reader }
+
+type bodyError struct{ err error }
+
+func (e *bodyError) Error() string { return e.err.Error() }
+
+func (b bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF {
+		err = &bodyError{err}
+	}
+	return n, err
 }
 
 // post stores a pass. The project is the one GitLab says the token belongs to; a body that names another
@@ -493,17 +637,8 @@ func (s *Service) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad key", http.StatusBadRequest)
 		return
 	}
-	p, err := s.V.Verify(WithClient(r.Context(), ClientAddr(r)), r.Header.Get("JOB-TOKEN"))
-	switch {
-	case errors.Is(err, errTokenInvalid):
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	case errors.Is(err, errTooManyVerifications):
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, err.Error(), http.StatusTooManyRequests)
-		return
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	p, ok := s.writer(w, r)
+	if !ok {
 		return
 	}
 	var body struct {
@@ -513,6 +648,9 @@ func (s *Service) post(w http.ResponseWriter, r *http.Request) {
 		Host      string  `json:"host"`
 		JobID     int64   `json:"job_id"`
 		DurationS float64 `json:"duration_s"`
+
+		ArtifactSHA256 string `json:"artifact_sha256"`
+		ArtifactSize   int64  `json:"artifact_size"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&body); err != nil {
 		http.Error(w, "bad body", http.StatusBadRequest)
@@ -531,10 +669,45 @@ func (s *Service) post(w http.ResponseWriter, r *http.Request) {
 		label = clip(body.Project, 200) // cosmetic only: GitLab did not give a path, the id is the identity
 	}
 	rec := Record{Name: clip(body.Name, 200), Host: clip(body.Host, 100), JobID: body.JobID, DurationS: body.DurationS, Label: label}
+	if body.ArtifactSHA256 != "" {
+		s.postOutputs(w, p, key, rec, body.ArtifactSHA256, body.ArtifactSize)
+		return
+	}
+	// Every branch writes plain records to the project's one namespace; none may take away the outputs there.
+	if old, ok := s.Store.Peek(p.Ident(), key); ok && old.ArtifactSHA256 != "" {
+		http.Error(w, "this key has a record with outputs", http.StatusConflict)
+		return
+	}
 	if err := s.Store.Put(p.Ident(), key, rec); err != nil {
 		http.Error(w, "store failed", http.StatusInternalServerError)
 		return
 	}
+	w.WriteHeader(http.StatusCreated)
+}
+
+// postOutputs stores the record of a step with outputs next to them: in the job's own namespace, so a branch never
+// decides what the default branch restores.
+func (s *Service) postOutputs(w http.ResponseWriter, p Project, key string, rec Record, sha string, size int64) {
+	if !ValidKey(sha) {
+		http.Error(w, "bad artifact_sha256", http.StatusBadRequest)
+		return
+	}
+	// Two jobs that ran the same step at once can overwrite each other's artifact between its upload and its record.
+	// The size catches most of that here; the client's sha256 check catches the rest and runs the command.
+	f, n, err := s.Store.OpenArtifact(p.WriteIdent(), key)
+	if err == nil {
+		f.Close()
+	}
+	if err != nil || n != size {
+		http.Error(w, "the artifact this record names is not stored", http.StatusConflict)
+		return
+	}
+	rec.ArtifactSHA256, rec.ArtifactSize = sha, size
+	if err := s.Store.putRecord(p.WriteIdent(), key, rec); err != nil {
+		http.Error(w, "store failed", http.StatusInternalServerError)
+		return
+	}
+	s.Store.SetLabel(p.Ident(), rec.Label)
 	w.WriteHeader(http.StatusCreated)
 }
 

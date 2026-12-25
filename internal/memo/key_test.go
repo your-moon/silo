@@ -58,6 +58,33 @@ func TestKeyChangesWithEachInput(t *testing.T) {
 	}
 }
 
+// The key of a step without --out is what it was before outputs existed: computed with the code of commit 639f429.
+// If this changes, every record on every server stops hitting.
+func TestKeyWithoutOutputsIsUnchanged(t *testing.T) {
+	const want = "3f8f9df95a97aa22e05bb78a04493e0de472e9127f5033dabec443977080ee18"
+	in := base()
+	for _, outs := range [][]string{nil, {}} {
+		in.Outputs = outs
+		if got := Key(in); got != want {
+			t.Errorf("Key with outputs %#v = %s, want %s", outs, got, want)
+		}
+	}
+}
+
+func TestKeyOutputs(t *testing.T) {
+	key := func(outs ...string) string { in := base(); in.Outputs = outs; return Key(in) }
+	if key("web/dist") == key() || key("web/dist") == key("gen") || key("a", "b") == key("ab") {
+		t.Error("the outputs must be part of the key")
+	}
+	outs := []string{"web/dist", "gen/api.go"}
+	if key(outs...) != key("gen/api.go", "web/dist") {
+		t.Error("the order of --out changed the key")
+	}
+	if outs[0] != "web/dist" {
+		t.Error("Key sorted the caller's slice")
+	}
+}
+
 func TestKeyIgnoresListOrder(t *testing.T) {
 	a := base()
 	b := base()

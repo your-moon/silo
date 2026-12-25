@@ -171,7 +171,7 @@ Prints the merged config a host would fetch, and on stderr its sha256, its group
 ### `silo memo [flags] -- CMD ARGS...`
 
 Skips CMD when this project already ran it to success on exactly these inputs; any doubt runs it. Exits with the
-command's exit code. See [memo.md](memo.md).
+command's exit code. With `--out` a hit also puts back what CMD made. See [memo.md](memo.md).
 
 | flag | default | meaning |
 | --- | --- | --- |
@@ -179,6 +179,8 @@ command's exit code. See [memo.md](memo.md).
 | `--key-files GLOB` | the whole tree | Glob of tracked files that are part of the key. Repeatable. |
 | `--key-env VAR` | none | Environment variable whose value is part of the key. Repeatable. |
 | `--key-image IMAGE` | none | Image whose local digest is part of the key. Repeatable. |
+| `--out PATH` | none | File or directory CMD makes, relative to the repository top: stored on a pass, restored on a hit. Part of the key. Repeatable. See [memo.md](memo.md#outputs). |
+| `--max-out-size SIZE` | `256MiB` | Do not store or restore outputs larger than this, before or after compression. At most `512MiB`, the server's limit. |
 | `--server URL` | `$SILO_URL` | Pool server URL. |
 
 Environment: `SILO_MEMO=off` runs the command and neither looks up nor records; `SILO_MEMO=refresh` runs it and

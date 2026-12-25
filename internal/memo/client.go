@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -19,13 +20,17 @@ import (
 	"time"
 
 	"github.com/your-moon/silo/internal/scan"
+	"github.com/your-moon/silo/internal/units"
 )
 
-// How long a lookup and a record may take. Vars so tests can shorten them.
+// How long each request may take. Vars so tests can shorten them.
 var (
 	lookupTimeout = 2 * time.Second
 	recordTimeout = 5 * time.Second
 	dialTimeout   = time.Second
+	// The artifact of a step with outputs: its download, and its upload after a run.
+	downloadTimeout = 60 * time.Second
+	uploadTimeout   = 2 * time.Minute
 )
 
 // Options is one `silo memo` call.
@@ -36,6 +41,9 @@ type Options struct {
 	Images []string // image references whose local digest is in the key
 	Server string
 	Argv   []string
+
+	Outputs    []string // what the command makes, relative to the repository top: stored on a pass, restored on a hit
+	MaxOutSize int64    // cap of the outputs, before and after compression; default DefaultMaxOut, at most MaxArtifact
 
 	Getenv  func(string) string
 	LookupE func(string) (string, bool)  // os.LookupEnv; unset is not empty
@@ -49,6 +57,7 @@ type Options struct {
 	// Exec runs the command and returns its exit code; default runs it with this process's stdio.
 	Exec func(ctx context.Context, argv []string, in io.Reader, out, errw io.Writer) int
 
+	top string   // the repository top, set by key
 	pre *preDial // the connection dialled while the key is gathered; nil with a caller's own HTTP client
 }
 
@@ -90,11 +99,18 @@ func (o *Options) defaults() {
 	if o.Server == "" {
 		o.Server = o.Getenv("SILO_URL")
 	}
+	if o.MaxOutSize <= 0 {
+		o.MaxOutSize = DefaultMaxOut
+	}
+	o.MaxOutSize = min(o.MaxOutSize, MaxArtifact)
 }
 
 // Run is `silo memo`: it returns the exit code the process should end with. A hit prints one line and
 // returns 0 without running the command. Everything else runs the command and returns its exit code;
 // only a 0 is recorded.
+//
+// With Outputs a hit also restores them, and one that cannot be restored is no hit: the command runs. A pass is
+// recorded only once its outputs are on the server. Storing them never changes the exit code.
 func Run(ctx context.Context, o Options) int {
 	o.defaults()
 	if len(o.Argv) == 0 {
@@ -111,6 +127,12 @@ func Run(ctx context.Context, o Options) int {
 		code, _ := run()
 		return code
 	}
+	outs, err := CleanOutputs(o.Outputs)
+	if err != nil {
+		fmt.Fprintf(o.Stderr, "silo memo: --out: %v\n", err)
+		return 2
+	}
+	o.Outputs = outs
 	token := o.Getenv("CI_JOB_TOKEN")
 	if o.pre != nil && o.Server != "" && token != "" && mode != "refresh" {
 		o.pre.start(o.Server) // the connection is made while the key is gathered
@@ -123,15 +145,32 @@ func Run(ctx context.Context, o Options) int {
 	}
 	if canAsk && mode != "refresh" {
 		if rec, ok := o.lookup(ctx, key, token); ok {
-			fmt.Fprintf(o.Stdout, "silo memo: %s passed for these exact inputs on %s at %s (job %d, %s); skipped\n",
-				o.Name, rec.Host, rec.Time.UTC().Format("2006-01-02 15:04 UTC"), rec.JobID, dur(rec.DurationS))
-			return 0
+			restored := ""
+			var err error
+			if len(o.Outputs) > 0 {
+				err = o.restore(ctx, key, token, rec)
+				restored = ", restored " + units.Human(rec.ArtifactSize)
+			}
+			if err == nil {
+				fmt.Fprintf(o.Stdout, "silo memo: %s passed for these exact inputs on %s at %s (job %d, %s%s); skipped\n",
+					o.Name, rec.Host, rec.Time.UTC().Format("2006-01-02 15:04 UTC"), rec.JobID, dur(rec.DurationS), restored)
+				return 0
+			}
+			fmt.Fprintf(o.Stderr, "silo memo: warning: %s passed for these exact inputs, but its outputs could not be restored: %v; running it\n", o.Name, err)
 		}
 	}
 	o.pre.close() // the command may run for minutes: do not hold a connection for it
 	code, took := run()
 	if code == 0 && canAsk {
-		if err := o.record(ctx, key, token, project, took); err != nil {
+		var sha string
+		var size int64
+		if len(o.Outputs) > 0 {
+			if sha, size, err = o.save(ctx, key, token); err != nil {
+				fmt.Fprintf(o.Stderr, "silo memo: outputs not stored, so not recorded: %v\n", err)
+				return code
+			}
+		}
+		if err := o.record(ctx, key, token, project, took, sha, size); err != nil {
 			fmt.Fprintf(o.Stderr, "silo memo: not recorded: %v\n", err)
 		}
 	}
@@ -157,9 +196,10 @@ func (o *Options) key(ctx context.Context) (key, project, why string) {
 	var files []FileID
 	var err error
 	if top, _, ok := CITop(o.Dir, o.Getenv("CI_PROJECT_DIR")); ok {
+		o.top = top
 		files, err = GatherTop(ctx, top, o.Globs)
 	} else {
-		files, _, err = Gather(ctx, o.Dir, o.Globs)
+		files, o.top, err = Gather(ctx, o.Dir, o.Globs)
 	}
 	results := make([]imgRes, len(imgs)) // always drain: no goroutine outlives the call
 	for i, c := range imgs {
@@ -168,7 +208,7 @@ func (o *Options) key(ctx context.Context) (key, project, why string) {
 	if err != nil {
 		return "", project, err.Error()
 	}
-	in := Inputs{Name: o.Name, Argv: o.Argv, Project: project, Globs: o.Globs, Files: files}
+	in := Inputs{Name: o.Name, Argv: o.Argv, Project: project, Globs: o.Globs, Files: files, Outputs: o.Outputs}
 	for _, n := range o.Env {
 		v, ok := o.LookupE(n)
 		if !ok {
@@ -212,14 +252,18 @@ func (o *Options) lookup(ctx context.Context, key, token string) (Record, bool) 
 	return rec, true
 }
 
-func (o *Options) record(ctx context.Context, key, token, project string, took time.Duration) error {
+func (o *Options) record(ctx context.Context, key, token, project string, took time.Duration, artifactSHA string, artifactSize int64) error {
 	jobID, _ := strconv.ParseInt(o.Getenv("CI_JOB_ID"), 10, 64)
 	pid, _ := strconv.ParseInt(o.Getenv("CI_PROJECT_ID"), 10, 64)
 	host := o.Getenv("CI_RUNNER_DESCRIPTION")
 	if host == "" {
 		host, _ = os.Hostname()
 	}
-	body, _ := json.Marshal(map[string]any{"name": o.Name, "project": project, "project_id": pid, "host": host, "job_id": jobID, "duration_s": took.Seconds()})
+	fields := map[string]any{"name": o.Name, "project": project, "project_id": pid, "host": host, "job_id": jobID, "duration_s": took.Seconds()}
+	if artifactSHA != "" {
+		fields["artifact_sha256"], fields["artifact_size"] = artifactSHA, artifactSize
+	}
+	body, _ := json.Marshal(fields)
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.url(key), bytes.NewReader(body))
@@ -238,6 +282,70 @@ func (o *Options) record(ctx context.Context, key, token, project string, took t
 		return fmt.Errorf("server answered %s", resp.Status)
 	}
 	return nil
+}
+
+// restore downloads the outputs of rec and puts them in place. After an error the tree is as it was.
+func (o *Options) restore(ctx context.Context, key, token string, rec Record) error {
+	if rec.ArtifactSHA256 == "" {
+		return errors.New("the record has no artifact")
+	}
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, o.url(key)+"/artifact", nil)
+	if err != nil {
+		return err
+	}
+	o.artifactHeaders(req, token, rec.ArtifactSHA256)
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("server answered %s", resp.Status)
+	}
+	return UnpackOutputs(o.top, o.Outputs, resp.Body, rec.ArtifactSHA256, o.MaxOutSize)
+}
+
+// save packs the outputs and uploads them.
+func (o *Options) save(ctx context.Context, key, token string) (sha string, size int64, err error) {
+	tmp, sha, size, err := PackOutputs(o.top, o.Outputs, o.MaxOutSize)
+	if err != nil {
+		return "", 0, err
+	}
+	defer os.Remove(tmp)
+	f, err := os.Open(tmp)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	ctx, cancel := context.WithTimeout(ctx, uploadTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, o.url(key)+"/artifact", f)
+	if err != nil {
+		return "", 0, err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/gzip")
+	o.artifactHeaders(req, token, sha)
+	resp, err := o.HTTP.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusCreated {
+		return "", 0, fmt.Errorf("server answered %s", resp.Status)
+	}
+	return sha, size, nil
+}
+
+func (o *Options) artifactHeaders(req *http.Request, token, sha string) {
+	req.Header.Set("JOB-TOKEN", token)
+	req.Header.Set(ArtifactHeader, sha)
+	if id := o.Getenv("CI_PROJECT_ID"); id != "" {
+		req.Header.Set(ClaimHeader, id)
+	}
 }
 
 func dur(s float64) string {

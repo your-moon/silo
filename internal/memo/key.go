@@ -43,10 +43,11 @@ type Inputs struct {
 	Files   []FileID
 	Env     []KV
 	Images  []KV
+	Outputs []string // the --out paths; a step without them keeps the key it had before they existed
 }
 
 // Key is the sha256 (hex) of the inputs. Every field is length-prefixed, so no two different inputs
-// share a byte stream; Files, Env and Images are sorted first, so their order never matters.
+// share a byte stream; Files, Env, Images and Outputs are sorted first, so their order never matters.
 func Key(in Inputs) string {
 	h := sha256.New()
 	w := func(parts ...string) {
@@ -74,6 +75,11 @@ func Key(in Inputs) string {
 		for _, kv := range kvs {
 			w(kind.tag, kv.Name, kv.Value)
 		}
+	}
+	if len(in.Outputs) > 0 { // never an empty line: it would change every key already on record
+		outs := append([]string(nil), in.Outputs...)
+		sort.Strings(outs)
+		w(append([]string{"outputs"}, outs...)...)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

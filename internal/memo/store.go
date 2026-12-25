@@ -4,10 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,6 +23,11 @@ const (
 	MaxPerProject = 50000
 	// pruneEvery is how often a write pays for listing a project's directory.
 	pruneEvery = 10 * time.Minute
+	// orphanAfter is how long an artifact without a record stays: a client uploads first and records after that.
+	orphanAfter = time.Hour
+
+	artifactDir = "artifacts"
+	artifactExt = ".tar.gz"
 )
 
 var reKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -35,6 +44,10 @@ type Record struct {
 	JobID     int64     `json:"job_id"`
 	DurationS float64   `json:"duration_s"`
 	Time      time.Time `json:"time"` // the server's clock when the record arrived
+
+	// Set for a step with outputs (--out): the archive in artifacts/<key>.tar.gz next to the record.
+	ArtifactSHA256 string `json:"artifact_sha256,omitempty"`
+	ArtifactSize   int64  `json:"artifact_size,omitempty"`
 }
 
 // Stats is what the page shows for one project.
@@ -47,13 +60,16 @@ type Stats struct {
 	LastHit time.Time `json:"last_hit"`
 }
 
-// Store keeps DATA/memo/<project-hash>/<key>.json and DATA/memo/<project-hash>/stats.json.
+// Store keeps DATA/memo/<project-hash>/<key>.json, DATA/memo/<project-hash>/artifacts/<key>.tar.gz and
+// DATA/memo/<project-hash>/stats.json.
 // The project is whatever the caller verified; a key can only be read from the directory of the
 // project that asks, so one project never sees another's records.
 type Store struct {
 	Dir string
 	Now func() time.Time
 	Max int // records kept per project
+	// MaxArtifact is the size cap of one artifact.
+	MaxArtifact int64
 
 	mu       sync.Mutex
 	lastPrun map[string]time.Time
@@ -61,7 +77,7 @@ type Store struct {
 }
 
 func NewStore(dir string) *Store {
-	return &Store{Dir: dir, Now: time.Now, Max: MaxPerProject, lastPrun: map[string]time.Time{}, stats: map[string]*Stats{}}
+	return &Store{Dir: dir, Now: time.Now, Max: MaxPerProject, MaxArtifact: MaxArtifact, lastPrun: map[string]time.Time{}, stats: map[string]*Stats{}}
 }
 
 // ProjectDir is where a project's records live: its identity hashed, so a path never reaches the file system.
@@ -124,6 +140,16 @@ func (s *Store) read(project, key string) (Record, bool) {
 // project's path as far as it is known) and prunes the
 // project's directory when it is due.
 func (s *Store) Put(project, key string, rec Record) error {
+	if err := s.putRecord(project, key, rec); err != nil {
+		return err
+	}
+	s.SetLabel(project, rec.Label)
+	return nil
+}
+
+// putRecord is Put without the page's label. A branch namespace is written with it: it must not show up on the
+// page as a second project with the same name.
+func (s *Store) putRecord(project, key string, rec Record) error {
 	if !ValidKey(key) {
 		return os.ErrInvalid
 	}
@@ -140,7 +166,6 @@ func (s *Store) Put(project, key string, rec Record) error {
 	if err := writeAtomic(filepath.Join(dir, key+".json"), b, rec.Time); err != nil {
 		return err
 	}
-	s.SetLabel(project, rec.Label)
 	s.mu.Lock()
 	due := s.Now().Sub(s.lastPrun[project]) >= pruneEvery
 	if due {
@@ -151,6 +176,63 @@ func (s *Store) Put(project, key string, rec Record) error {
 		s.prune(dir)
 	}
 	return nil
+}
+
+func (s *Store) artifactPath(project, key string) string {
+	return filepath.Join(s.ProjectDir(project), artifactDir, key+artifactExt)
+}
+
+// PutArtifact stores r as the outputs of key. size is the declared length, or -1 when unknown, and sha what the
+// content must hash to. A reader sees the old archive or the whole new one.
+func (s *Store) PutArtifact(project, key string, r io.Reader, size int64, sha string) error {
+	if !ValidKey(key) {
+		return os.ErrInvalid
+	}
+	if size > s.MaxArtifact {
+		return tooLarge(s.MaxArtifact)
+	}
+	p := s.artifactPath(project, key)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op after the rename
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(tmp, h), &capReader{r: r, limit: s.MaxArtifact})
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != sha {
+		return fmt.Errorf("%w: got %s", errArtifactSHA, got)
+	}
+	now := s.Now()
+	_ = os.Chtimes(tmp.Name(), now, now)
+	return os.Rename(tmp.Name(), p)
+}
+
+var errArtifactSHA = errors.New("the artifact does not have the sha256 it was sent with")
+
+// OpenArtifact returns the stored outputs of key and their size.
+func (s *Store) OpenArtifact(project, key string) (*os.File, int64, error) {
+	if !ValidKey(key) {
+		return nil, 0, os.ErrInvalid
+	}
+	f, err := os.Open(s.artifactPath(project, key))
+	if err != nil {
+		return nil, 0, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, fi.Size(), nil
 }
 
 // SetLabel remembers the project's path for the page (empty is ignored).
@@ -185,7 +267,8 @@ func writeAtomic(path string, b []byte, mtime time.Time) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// prune drops records older than Retention, then the oldest beyond MaxPerProject.
+// prune drops records older than Retention, then the oldest beyond MaxPerProject, then the artifacts no record
+// is left for.
 func (s *Store) prune(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -217,12 +300,26 @@ func (s *Store) prune(dir string) {
 		}
 		keep = append(keep, rec{n, fi.ModTime()})
 	}
-	if len(keep) <= s.Max {
+	if len(keep) > s.Max {
+		sort.Slice(keep, func(i, j int) bool { return keep[i].t.Before(keep[j].t) })
+		drop := len(keep) - s.Max
+		for _, r := range keep[:drop] {
+			os.Remove(filepath.Join(dir, r.name))
+		}
+		keep = keep[drop:]
+	}
+	arts, err := os.ReadDir(filepath.Join(dir, artifactDir))
+	if err != nil {
 		return
 	}
-	sort.Slice(keep, func(i, j int) bool { return keep[i].t.Before(keep[j].t) })
-	for _, r := range keep[:len(keep)-s.Max] {
-		os.Remove(filepath.Join(dir, r.name))
+	recorded := make(map[string]bool, len(keep))
+	for _, r := range keep {
+		recorded[r.name[:64]] = true
+	}
+	for _, e := range arts { // also the .tmp- files of uploads that never ended
+		if fi, err := e.Info(); err == nil && !recorded[strings.TrimSuffix(e.Name(), artifactExt)] && now.Sub(fi.ModTime()) > orphanAfter {
+			os.Remove(filepath.Join(dir, artifactDir, e.Name()))
+		}
 	}
 }
 
