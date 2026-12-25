@@ -48,6 +48,10 @@ input::-webkit-calendar-picker-indicator{display:none!important}
 .screen .choice{padding:0;background:none;gap:4px}
 .screen .choice button{height:30px;padding:0 10px;background:var(--raised)}
 .screen .choice button[aria-pressed=true]{background:var(--run);color:#111113}
+.flip{color:var(--soft);white-space:nowrap}
+.flip[aria-pressed=true]{background:#0b0b0d;color:#f0f0ee}
+@media (prefers-color-scheme:dark){.flip[aria-pressed=true]{background:#f0f0ee;color:#111113}}
+.page-end .find{flex:1 0 250px}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:0 10px 0 14px;background:var(--wait);color:#1a1000;white-space:nowrap}
 
 /* would my job start now */
@@ -332,6 +336,22 @@ tr.end .text{margin-top:4px;font-size:13px;color:var(--muted)}
 .copy{position:relative}
 .copy pre{margin:0;padding:14px 16px;border-radius:12px;background:var(--raised);font:400 13px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:420px;overflow:auto}
 .copy button{position:absolute;top:8px;right:8px;height:30px;padding:0 12px;border-radius:8px}
+.copy[data-line]{display:flex;align-items:center;border-radius:10px;background:var(--raised)}
+.copy[data-line] pre{flex:1;min-width:0;padding:8px 12px;background:none;scrollbar-width:thin}
+.copy[data-line] button{position:static;flex:none;margin:4px}
+.fix>*+*{margin-top:10px}
+.fix>.sub+.sub{margin-top:20px}
+.fix>p{max-width:72ch;text-wrap:pretty}
+.fix code{line-height:1.5;overflow-wrap:anywhere}
+.fix summary{justify-content:flex-start;gap:12px}
+.setup{display:flex;flex-direction:column;gap:8px}
+.setup>div{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 16px}
+.setup dt{line-height:38px;color:var(--muted)}
+.setup dd{margin:0}
+.setup small{display:block;margin:4px 0 4px 12px;font-size:13px;line-height:19px;color:var(--muted)}
+
+/* a build cache most lookups hit */
+.badge.good{background:var(--fg);color:var(--paper);font-weight:600}
 
 /* one server */
 .servers{display:flex;flex-direction:column;gap:14px}
@@ -408,6 +428,8 @@ footer{padding:0 16px 96px}
 .week-say h2 b{font-size:56px;line-height:60px;letter-spacing:-2px}
 .week-key{margin-top:16px}
 .tools{padding:4px 0}
+.setup>div{grid-template-columns:minmax(0,1fr)}
+.setup dt{line-height:28px}
 .choice button{flex:1;padding:0 8px}
 .find input{height:42px}
 .find kbd{display:none}

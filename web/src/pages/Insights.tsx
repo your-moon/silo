@@ -1,8 +1,8 @@
-import { createMemo, createSignal, For, type JSX, Match, onCleanup, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, type JSX, Match, onCleanup, type ParentProps, Show, Switch } from "solid-js";
 import { live } from "../api";
 import { copyText } from "../copy";
 import { dur, num, plural, size } from "../format";
-import { figure, hours, once, share } from "../insights";
+import { figure, hours, lanesYAML, once, onceYAML, opens, share } from "../insights";
 import type { InsightsPage, Waste } from "../types";
 import { Name, Page, Section, Table } from "../ui";
 
@@ -42,46 +42,56 @@ function Figure(props: { of: Waste }) {
 type Part = { v: InsightsPage };
 
 const HostLink = (props: { name: string }) => <a href={`/hosts/${encodeURIComponent(props.name)}`}>{props.name}</a>;
-const PipelineLink = (props: { id: number }) => <Show when={props.id > 0} fallback="-"><a href={`/?open=${props.id}`}>#{props.id}</a></Show>;
+const PipelineLink = (props: { id: number }) => <Show when={opens(props.id)} fallback="-"><a href={opens(props.id)}>#{props.id}</a></Show>;
 const More = (props: { n: number; one: string }): JSX.Element => <Show when={props.n}><p>{plural(props.n, `more ${props.one}`)} not shown.</p></Show>;
 /** A job by its name, and under it whose it is. */
 const JobCell = (props: { job: string; project: string; link: string }) => <td class="long"><span class="main">{props.job}</span><small><Name href={props.link}>{props.project}</Name></small></td>;
 
-const Queued = (props: Part) => (
-  <Section id="queue" title="Waiting for a runner"
-    lede={<Show when={props.v.Worst}>{(w) => <>Most of it, {hours(w().TotalS)}, was spent on <a href="/queue">{w().Runner}</a> on <HostLink name={w().Host} />, where 1 in 10 jobs waited over {dur(w().P90S)}.</>}</Show>}>
-    <Show when={props.v.Lanes?.length}>
-      <div class="sub">
-        <h3>Short jobs in a long line</h3>
-        <p class="mut">These run for a minute or less and stand behind long ones. On a runner kept for short jobs, picked by its tag, they would not.</p>
-        <Table heads={["Job", "Waited for", "Runs>", "Takes>", "1 in 10 waited over>", "Waited in all>"]} drop="2 3">
-          <tbody>
-            <For each={props.v.Lanes}>
-              {(l) => (
-                <tr>
-                  <JobCell job={l.Job} project={l.Project} link={l.Link} />
-                  <td>{l.Runner}<small><HostLink name={l.Host} /></small></td>
-                  <td class="n q">{num(l.Runs)}</td><td class="n">{dur(l.P50S)}</td><td class="n">{dur(l.WaitP90S)}</td><td class="n main">{hours(l.WaitS)}</td>
-                </tr>
-              )}
-            </For>
-          </tbody>
-        </Table>
-        <More n={props.v.LanesMore} one="job" />
-      </div>
-    </Show>
-  </Section>
-);
+/** What to paste, folded away under the table it is the answer to. */
+const Fix = (props: ParentProps<{ title: string }>) => <details class="fix"><summary>{props.title}</summary>{props.children}</details>;
+
+const Queued = (props: Part) => {
+  const projects = createMemo(() => [...new Set((props.v.Lanes ?? []).map((l) => l.Project))]);
+  return (
+    <Section id="queue" title="Waiting for a runner"
+      lede={<Show when={props.v.Worst}>{(w) => <>Most of it, {hours(w().TotalS)}, was spent on <a href="/queue">{w().Runner}</a> on <HostLink name={w().Host} />, where 1 in 10 jobs waited over {dur(w().P90S)}.</>}</Show>}>
+      <Show when={props.v.Lanes?.length}>
+        <div class="sub">
+          <h3>Short jobs in a long line</h3>
+          <p class="mut">These run for a minute or less and stand behind long ones. On a runner kept for short jobs, picked by its tag, they would not.</p>
+          <Table heads={["Job", "Waited for", "Runs>", "Takes>", "1 in 10 waited over>", "Waited in all>"]} drop="2 3">
+            <tbody>
+              <For each={props.v.Lanes}>
+                {(l) => (
+                  <tr>
+                    <JobCell job={l.Job} project={l.Project} link={l.Link} />
+                    <td>{l.Runner}<small><HostLink name={l.Host} /></small></td>
+                    <td class="n q">{num(l.Runs)}</td><td class="n">{dur(l.P50S)}</td><td class="n">{dur(l.WaitP90S)}</td><td class="n main">{hours(l.WaitS)}</td>
+                  </tr>
+                )}
+              </For>
+            </tbody>
+          </Table>
+          <More n={props.v.LanesMore} one="job" />
+          <Fix title="Tags for .gitlab-ci.yml">
+            <p class="mut">Give a runner the tag <code>light</code> first, or put the tag of one you have: a job no runner has the tags for waits forever.</p>
+            <For each={projects()}>{(p) => <Copyable text={lanesYAML(p, props.v.Lanes ?? [])} what={`tags for ${p}`} />}</For>
+          </Fix>
+        </div>
+      </Show>
+    </Section>
+  );
+};
 
 const Flaky = (props: Part) => (
-  <Section id="flaky" title="Flaky jobs" lede="They failed and passed on the same commit, so the failure said nothing about the code. The time is what the failed runs took on a runner.">
-    <Table heads={["Job", "Example", "Failed for nothing>", "Of its runs>", "Time lost>"]} drop="2">
+  <Section id="flaky" title="Flaky jobs" lede="They failed and passed on the same commit, so the failure said nothing about the code. The newest failed run opens with the load of its server. The time is what the failed runs took on a runner.">
+    <Table heads={["Job", "Failed in", "Failed for nothing>", "Of its runs>", "Time lost>"]} drop="4">
       <tbody>
         <For each={props.v.Flaky}>
           {(f) => (
             <tr>
               <JobCell job={f.Job} project={f.Project} link={f.Link} />
-              <td class="q"><PipelineLink id={f.ExamplePipelineID} /></td>
+              <td><PipelineLink id={f.ExamplePipelineID} /></td>
               <td class="n">{num(f.Flakes)}</td><td class="n q">{share(f.FlakeRate)} of {num(f.Runs)}</td><td class="n main">{hours(f.WastedS)}</td>
             </tr>
           )}
@@ -92,23 +102,36 @@ const Flaky = (props: Part) => (
   </Section>
 );
 
-const Copies = (props: Part) => (
-  <Section id="copies" title="The same commit twice" lede="Several pipelines ran the same jobs on one commit at the same time. The time is what the copies took on a runner.">
-    <Table heads={["Project", "Example", "What to change", "Commits>", "Time lost>"]} drop="2">
-      <tbody>
-        <For each={props.v.Copies}>
-          {(c) => (
-            <tr>
-              <td class="main"><Name href={c.Link}>{c.Project}</Name></td><td class="q"><PipelineLink id={c.ExamplePipelineID} /></td>
-              <td class="long">{once(c)}</td><td class="n">{num(c.Commits)}</td><td class="n main">{hours(c.S)}</td>
-            </tr>
-          )}
-        </For>
-      </tbody>
-    </Table>
-    <More n={props.v.CopiesMore} one="project" />
-  </Section>
-);
+const Copies = (props: Part) => {
+  const of = (both: boolean) => (props.v.Copies ?? []).filter((c) => c.PushAndMR === both).map((c) => c.Project).join(", ");
+  return (
+    <Section id="copies" title="The same commit twice" lede="Several pipelines ran the same jobs on one commit at the same time. The time is what the copies took on a runner.">
+      <Table heads={["Project", "Example", "What to change", "Commits>", "Time lost>"]} drop="2">
+        <tbody>
+          <For each={props.v.Copies}>
+            {(c) => (
+              <tr>
+                <td class="main"><Name href={c.Link}>{c.Project}</Name></td><td class="q"><PipelineLink id={c.ExamplePipelineID} /></td>
+                <td class="long">{once(c)}</td><td class="n">{num(c.Commits)}</td><td class="n main">{hours(c.S)}</td>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </Table>
+      <More n={props.v.CopiesMore} one="project" />
+      <Fix title="Rules for .gitlab-ci.yml">
+        <Show when={of(true)}>
+          <p class="mut">A push and its merge request: {of(true)}.</p>
+          <Copyable text={onceYAML({ PushAndMR: true })} what="rules for a push and its merge request" />
+        </Show>
+        <Show when={of(false)}>
+          <p class="mut">Something else: {of(false)}. This only stops a pipeline that a newer commit has outdated. What starts the second one, a schedule or a trigger for example, is to be seen in the example.</p>
+          <Copyable text={onceYAML({ PushAndMR: false })} what="interruptible" />
+        </Show>
+      </Fix>
+    </Section>
+  );
+};
 
 const Caches = (props: Part) => (
   <Section id="caches" title="Caches cleared or cold"
@@ -140,12 +163,13 @@ const Unowned = (props: Part) => (
     <div class="sub">
       <h3>Rules for fleet.yaml</h3>
       <p class="mut">Put a team or project where it says CHANGE-ME.</p>
-      <Copyable text={props.v.OwnersYAML} />
+      <Copyable text={props.v.OwnersYAML} what="rules for fleet.yaml" />
     </div>
   </Section>
 );
 
-function Copyable(props: { text: string }) {
+/** Text to paste, what it is for a screen reader, and whether it is one line with the button beside it. */
+export function Copyable(props: { text: string; what: string; line?: boolean }) {
   let pre!: HTMLPreElement;
   let timer = 0;
   const [said, setSaid] = createSignal("");
@@ -156,9 +180,9 @@ function Copyable(props: { text: string }) {
   };
   onCleanup(() => clearTimeout(timer));
   return (
-    <div class="copy">
+    <div class="copy" data-line={props.line || undefined}>
       <pre ref={pre} tabindex="0">{props.text}</pre>
-      <button type="button" onClick={copy}><span aria-live="polite">{said() || "Copy"}</span></button>
+      <button type="button" onClick={copy}><span aria-live="polite">{said() || "Copy"}</span><span class="vh"> {props.what}</span></button>
     </div>
   );
 }

@@ -1,22 +1,28 @@
-import { For, Show } from "solid-js";
+import { For, Show, untrack } from "solid-js";
 import { live } from "../api";
+import { warmth } from "../insights";
 import { Badge, Name, Page, Section, Table } from "../ui";
 import type { CachesPage } from "../types";
+import { Copyable } from "./Insights";
 
 export default function Caches() {
   const data = live<CachesPage>(() => "/api/v1/ui/caches");
   const v = () => data.v!;
-  const any = () => [v().BuildCache, v().Warm, v().Dups, v().DBs, v().Prewarm].some((l) => l?.length);
+  const any = () => [v().Warm, v().Dups, v().DBs, v().Prewarm].some((l) => l?.length);
   return (
     <Page title="Caches" data={data} sub="What the pool keeps so the next job starts warm.">
-      <Show when={any()} fallback={<p class="empty">Nothing kept yet. This page fills in once hosts report project caches, or when the build cache, <code>silo db</code> or pre-warmed images are set up.</p>}>
+      <Section id="build-cache" title="Build cache"
+        lede={v().BuildCache?.length
+          ? "Task outputs stored by one CI job and taken by the next, on any runner. Entries and size are on disk now; hits, misses and stores count since the server started. The oldest used go first when the disk is short."
+          : "Nothing stored yet. Once a job is connected, what it builds is taken by the next one, on any runner."}>
         <Show when={v().BuildCache?.length}>
-          <Section id="build-cache" title="Build cache" lede="Task outputs stored by one CI job and taken by the next, on any runner. Entries and size are on disk now; hits, misses and stores count since the server started. The oldest used go first when the disk is short.">
-            <Table heads={["Protocol", "Entries>", "Size>", "Hits>", "Misses>", "Hit rate>", "Stored>", "Refused (too large)>"]}>
-              <tbody><For each={v().BuildCache}>{(b) => <tr><td class="main">{b.Proto}</td><td class="n">{b.Entries}</td><td class="n">{b.Size}</td><td class="n">{b.Hits}</td><td class="n">{b.Misses}</td><td class="n main">{b.Rate}</td><td class="n">{b.Puts}</td><td class="n q">{b.Rejected}</td></tr>}</For></tbody>
-            </Table>
-          </Section>
+          <Table heads={["Protocol", "Entries>", "Size>", "Hits>", "Misses>", "Hit rate>", "Stored>", "Refused (too large)>"]}>
+            <tbody><For each={v().BuildCache}>{(b) => <tr><td class="main">{b.Proto}</td><td class="n">{b.Entries}</td><td class="n">{b.Size}</td><td class="n">{b.Hits}</td><td class="n">{b.Misses}</td><td class="n"><Rate of={b} /></td><td class="n">{b.Puts}</td><td class="n q">{b.Rejected}</td></tr>}</For></tbody>
+          </Table>
         </Show>
+        <Connect open={!v().BuildCache?.length} />
+      </Section>
+      <Show when={any()} fallback={<p class="empty">No other cache yet. The rest of this page fills in once hosts report project caches, or when <code>silo db</code> or pre-warmed images are set up.</p>}>
         <Show when={v().Warm?.length}>
           <Section id="warmth" title="Where each project is warm" lede="Cold means a runner on that host would keep this kind of cache and keeps none, while another host in the same pool does. A directory on a shared mount counts as kept on every host that mounts it.">
             <Table heads={["Project", ...(v().Hosts ?? []), ""]}>
@@ -79,5 +85,49 @@ export default function Caches() {
         </Show>
       </Show>
     </Page>
+  );
+}
+
+type Proto = NonNullable<CachesPage["BuildCache"]>[number];
+
+const Rate = (props: { of: Proto }) => (
+  <Show when={warmth(props.of) !== "cold"} fallback={<span class="mut">no hit yet</span>}>
+    <span class={warmth(props.of) === "warm" ? "badge good" : "main"}>{props.of.Rate}</span>
+  </Show>
+);
+
+// The address of this page is the server's: the best guess at what the jobs reach it by.
+const HOOK = [
+  ["The server", `environment = ["SILO_URL=${location.origin}"]`],
+  ["Before a job", `pre_build_script = 'eval "$(silo hook env)"'`],
+  ["After it", `post_build_script = "silo hook post-build || true"`],
+] as const;
+const TOOLS = [
+  ["The server", `export SILO_URL="${location.origin}"`, ""],
+  ["Go", `export GOCACHEPROG="silo gocacheprog"`, "Go 1.24 or newer."],
+  ["Gradle", "silo gradle init", "Writes an init script into the Gradle home. It does nothing outside CI."],
+  ["Rust, C++", `export RUSTC_WRAPPER=sccache SCCACHE_WEBDAV_ENDPOINT="$SILO_URL/sccache" SCCACHE_WEBDAV_USERNAME=silo SCCACHE_WEBDAV_PASSWORD="$CI_JOB_TOKEN"`, "sccache stops the build when it cannot reach the server. The hook above asks first."],
+  ["Turborepo", `export TURBO_API="$SILO_URL" TURBO_TEAM=silo TURBO_TOKEN="$CI_JOB_TOKEN"`, ""],
+  ["Any step", "silo memo --key-files 'web/**' --out web/dist -- npm --prefix web run build", "Skipped when it passed on the same files before, and web/dist is put back. Put your own files and command."],
+] as const;
+
+/** How to connect a runner or a project. It starts open where nothing is connected, and does not close on who reads it once something is. */
+function Connect(props: { open: boolean }) {
+  const start = untrack(() => props.open);
+  return (
+    <details class="fix" open={start}>
+      <summary>Connect a runner or project</summary>
+      <p class="mut">The server needs <code>build_cache</code> in the configuration <code>silo serve</code> reads, and the job needs the <code>silo</code> binary. Check that jobs reach the server at the address given here.</p>
+      <div class="sub">
+        <h3>Every job of a runner</h3>
+        <p class="mut">Under <code>[[runners]]</code> in its <code>config.toml</code>; no project has to change. It finds Go, Gradle, Cargo and Turborepo by their files. With the Docker executor, add <code>"/usr/local/bin/silo:/usr/local/bin/silo:ro"</code> to its <code>volumes</code>.</p>
+        <dl class="setup"><For each={HOOK}>{([name, text]) => <div><dt>{name}</dt><dd><Copyable line text={text} what={name} /></dd></div>}</For></dl>
+      </div>
+      <div class="sub">
+        <h3>One project</h3>
+        <p class="mut">In the <code>script</code> of a job, before the build: the first line and the one for its tool.</p>
+        <dl class="setup"><For each={TOOLS}>{([name, text, note]) => <div><dt>{name}</dt><dd><Copyable line text={text} what={name} /><Show when={note}><small>{note}</small></Show></dd></div>}</For></dl>
+      </div>
+    </details>
   );
 }
