@@ -14,7 +14,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/your-moon/silo/internal/db"
@@ -22,7 +24,7 @@ import (
 )
 
 const (
-	hookProbeTimeout   = 2 * time.Second
+	hookProbeTimeout   = time.Second // of all probes together: they run at the same time
 	hookReleaseTimeout = 15 * time.Second
 )
 
@@ -93,6 +95,18 @@ type hookOpts struct {
 	siloBin, gradleRO, goCacheDir    string
 	readOnly                         bool
 	isGo, isGradle, isCargo, isTurbo bool
+	isJS                             bool
+
+	afterEnv          bool   // docker-args: the job's environment may be the work of hook env
+	goProxy, npmProxy string // URLs of the LAN's package proxies; after probe only those to use
+	sccacheErr        error  // after probe: why sccache can not use the server
+}
+
+// jobSet reports whether the job itself has set the variable name. For docker-args the value that hook env would
+// give it does not count.
+func (o hookOpts) jobSet(name, ours string) bool {
+	v := os.Getenv(name)
+	return v != "" && !(o.afterEnv && v == ours)
 }
 
 // tokenExpr is the token as a shell word. The job's shell has CI_JOB_TOKEN: that value itself is never printed.
@@ -118,6 +132,8 @@ func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, e
 	fs.StringVar(&o.siloBin, "silo-bin", "", "silo binary the job runs as its GOCACHEPROG (default this executable)")
 	fs.StringVar(&o.gradleRO, "gradle-ro-cache", "", "read-only Gradle dependency cache (default "+hookGradleRO+" if present)")
 	fs.StringVar(&o.goCacheDir, "go-cache-dir", "", "local Go cache directory of silo gocacheprog (sets SILO_GO_CACHE_DIR; docker-args mounts it)")
+	fs.StringVar(&o.goProxy, "go-proxy", os.Getenv("SILO_GO_PROXY"), "Go module proxy on the LAN, such as Athens, used when it answers (default $SILO_GO_PROXY)")
+	fs.StringVar(&o.npmProxy, "npm-proxy", os.Getenv("SILO_NPM_PROXY"), "npm registry proxy on the LAN, such as Verdaccio, used when it answers (default $SILO_NPM_PROXY)")
 	fs.BoolVar(&o.readOnly, "read-only", false, "read the Go cache without uploading to it (sets SILO_GO_CACHE_READONLY=1)")
 	if extra != nil {
 		extra(fs)
@@ -132,11 +148,12 @@ func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, e
 			o.token = *tokenFlag
 		}
 	})
-	o.base = strings.TrimRight(strings.TrimSpace(*server), "/")
+	trim := func(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
+	o.base, o.goProxy, o.npmProxy = trim(*server), trim(o.goProxy), trim(o.npmProxy)
 	if o.base == "" || o.token == "" {
 		return o, false
 	}
-	if u, err := url.Parse(o.base); err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+	if !httpURL(o.base) {
 		log.Warn("hook_bad_server_url")
 		return o, false
 	}
@@ -152,10 +169,126 @@ func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, e
 	o.isGradle = has("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 	o.isCargo = has("Cargo.toml")
 	o.isTurbo = has("turbo.json", "turbo.jsonc")
+	o.isJS = has("package.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "package-lock.json")
 	if (o.isGo || o.isGradle) && o.token != o.ciToken {
 		log.Warn("hook_token_not_used", "reason", "Go and Gradle read CI_JOB_TOKEN, which is not the --token given")
 	}
 	return o, true
+}
+
+func httpURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// probe asks every server the work tree's tools would use, all at the same time, so that a job waits for the slowest
+// one and not for their sum. A proxy that is not wanted or does not answer is an empty string afterwards.
+func (o *hookOpts) probe(log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), hookProbeTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	if o.isCargo && !o.jobSet("SCCACHE_WEBDAV_ENDPOINT", o.base+"/sccache") {
+		wg.Go(func() { o.sccacheErr = hookProbe(ctx, o.base) })
+	}
+	proxy := func(tool string, u *string, wanted bool, check func(context.Context, string) error) {
+		if !wanted {
+			*u = ""
+			return
+		}
+		if !httpURL(*u) {
+			log.Warn("hook_bad_proxy_url", "proxy", tool)
+			*u = ""
+			return
+		}
+		wg.Go(func() {
+			if err := check(ctx, *u); err != nil {
+				log.Warn("hook_proxy_skipped", "proxy", tool, "error", err.Error())
+				*u = ""
+			}
+		})
+	}
+	proxy("go", &o.goProxy, o.isGo && o.goProxy != "" && !o.jobSet("GOPROXY", goProxyList(o.goProxy)), probeGoProxy)
+	proxy("npm", &o.npmProxy, o.isJS && o.npmProxy != "" && !ownRegistry(log, o.dir), func(ctx context.Context, u string) error {
+		_, err := probeURL(ctx, u+"/-/ping")
+		return err
+	})
+	wg.Wait()
+}
+
+// goProxyList is the GOPROXY value for a proxy. After a "|" Go goes on to the next one whatever the error; after a
+// "," only when the module is not found, so that a proxy that restarts in the middle of a job would fail it.
+func goProxyList(proxy string) string { return proxy + "|https://proxy.golang.org,direct" }
+
+// probeGoProxy asks for Athens' health, or for the front page of a proxy that has no such route.
+func probeGoProxy(ctx context.Context, u string) error {
+	status, err := probeURL(ctx, u+"/healthz")
+	if status == http.StatusNotFound {
+		_, err = probeURL(ctx, u+"/")
+	}
+	return err
+}
+
+// probeURL fails unless u answers with a status from 200 to 399. A redirect is an answer and is not followed.
+func probeURL(ctx context.Context, u string) (status int, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, err
+	}
+	c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 399 {
+		return resp.StatusCode, fmt.Errorf("the proxy answered with status %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
+}
+
+var registryLine = regexp.MustCompile(`(?m)^[ \t]*"?(registry|npmRegistryServer|unsafeHttpWhitelist)"?[ \t]*[=: \t]`)
+
+// ownRegistry reports whether the project names a registry in its own files. The variables would win over those, and
+// a private package would no longer be found.
+func ownRegistry(log *slog.Logger, dir string) bool {
+	for _, n := range []string{".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml"} {
+		if b, err := os.ReadFile(filepath.Join(dir, n)); err == nil && registryLine.Match(b) {
+			log.Info("hook_npm_proxy_skipped", "already_set", n)
+			return true
+		}
+	}
+	return false
+}
+
+// proxyVars gives set the variables that point the package managers at the proxies that answered.
+func (o hookOpts) proxyVars(set func(name, value string)) {
+	if o.goProxy != "" {
+		set("GOPROXY", goProxyList(o.goProxy))
+	}
+	if o.npmProxy == "" {
+		return
+	}
+	// npm reads its variables in any case; the other spelling is as much the job's own setting.
+	if !o.jobSet("npm_config_registry", o.npmProxy) && !o.jobSet("NPM_CONFIG_REGISTRY", o.npmProxy) {
+		set("npm_config_registry", o.npmProxy)
+	}
+	if !o.jobSet("BUN_INSTALL_REGISTRY", o.npmProxy) {
+		set("BUN_INSTALL_REGISTRY", o.npmProxy)
+	}
+	if o.jobSet("YARN_NPM_REGISTRY_SERVER", o.npmProxy) {
+		return
+	}
+	// Yarn 2 and later stop at a registry without TLS whose host is not on this list.
+	if u, err := url.Parse(o.npmProxy); err == nil && u.Scheme == "http" {
+		allowed := os.Getenv("YARN_UNSAFE_HTTP_WHITELIST")
+		if allowed == "" {
+			allowed = u.Hostname()
+		} else if !slices.Contains(strings.Split(allowed, ","), u.Hostname()) {
+			return
+		}
+		set("YARN_UNSAFE_HTTP_WHITELIST", allowed)
+	}
+	set("YARN_NPM_REGISTRY_SERVER", o.npmProxy)
 }
 
 func hookEnv(args []string, stdout, stderr io.Writer, log *slog.Logger) {
@@ -163,6 +296,7 @@ func hookEnv(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	if !ok {
 		return
 	}
+	o.probe(log)
 	var env shellEnv
 	// silo gocacheprog and the Gradle init script read SILO_URL and CI_JOB_TOKEN themselves.
 	if (o.isGo || o.isGradle) && os.Getenv("SILO_URL") != o.base {
@@ -175,11 +309,12 @@ func hookEnv(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 		hookGradle(&env, log, o.gradleRO)
 	}
 	if o.isCargo {
-		hookCargo(&env, log, o.base, o.tokenExpr())
+		hookCargo(&env, log, o)
 	}
 	if o.isTurbo {
 		hookTurbo(&env, log, o.base, o.tokenExpr())
 	}
+	o.proxyVars(env.set)
 	if len(env.lines) > 0 {
 		_, _ = io.WriteString(stdout, strings.Join(env.lines, "\n")+"\n")
 	}
@@ -227,6 +362,8 @@ func hookDockerArgs(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	if !ok {
 		return
 	}
+	o.afterEnv = true
+	o.probe(log)
 	inSilo = containerPath(log, "container-silo", inSilo, containerSilo)
 	inGoCache = containerPath(log, "container-go-cache", inGoCache, containerGoCache)
 
@@ -262,6 +399,7 @@ func hookDockerArgs(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 		d.env("TURBO_TEAM", "silo")
 		d.secret("TURBO_TOKEN", o)
 	}
+	o.proxyVars(d.env)
 	_, _ = io.WriteString(stdout, strings.Join(d.words, " ")+"\n")
 }
 
@@ -326,12 +464,12 @@ func dockerGo(d *dockerArgs, log *slog.Logger, o hookOpts, inSilo, inGoCache str
 
 func dockerCargo(d *dockerArgs, log *slog.Logger, o hookOpts) {
 	endpoint := o.base + "/sccache"
-	if own := os.Getenv("SCCACHE_WEBDAV_ENDPOINT"); own != "" && own != endpoint {
+	if o.jobSet("SCCACHE_WEBDAV_ENDPOINT", endpoint) {
 		log.Info("hook_sccache_skipped", "already_set", "SCCACHE_WEBDAV_ENDPOINT")
 		return
 	}
-	if err := hookProbe(o.base); err != nil {
-		log.Warn("hook_sccache_skipped", "error", err.Error())
+	if o.sccacheErr != nil {
+		log.Warn("hook_sccache_skipped", "error", o.sccacheErr.Error())
 		return
 	}
 	d.env("SCCACHE_WEBDAV_ENDPOINT", endpoint)
@@ -424,18 +562,19 @@ func prepareGradle(log *slog.Logger, ros ...string) string {
 	return ""
 }
 
-func hookCargo(env *shellEnv, log *slog.Logger, server, tokenExpr string) {
-	if os.Getenv("SCCACHE_WEBDAV_ENDPOINT") != "" {
+func hookCargo(env *shellEnv, log *slog.Logger, o hookOpts) {
+	endpoint := o.base + "/sccache"
+	if o.jobSet("SCCACHE_WEBDAV_ENDPOINT", endpoint) {
 		return
 	}
 	// sccache does not start, and so fails the build, when it cannot reach its storage at the start.
-	if err := hookProbe(server); err != nil {
-		log.Warn("hook_sccache_skipped", "error", err.Error())
+	if o.sccacheErr != nil {
+		log.Warn("hook_sccache_skipped", "error", o.sccacheErr.Error())
 		return
 	}
-	env.set("SCCACHE_WEBDAV_ENDPOINT", server+"/sccache")
+	env.set("SCCACHE_WEBDAV_ENDPOINT", endpoint)
 	env.set("SCCACHE_WEBDAV_USERNAME", "silo")
-	env.raw("SCCACHE_WEBDAV_PASSWORD", tokenExpr)
+	env.raw("SCCACHE_WEBDAV_PASSWORD", o.tokenExpr())
 	if _, err := exec.LookPath("sccache"); err == nil && os.Getenv("RUSTC_WRAPPER") == "" {
 		env.set("RUSTC_WRAPPER", "sccache")
 	}
@@ -443,8 +582,12 @@ func hookCargo(env *shellEnv, log *slog.Logger, server, tokenExpr string) {
 
 // hookProbe fails when the pool server does not answer or has no build cache. It asks for the one cache route
 // that needs neither a token nor the disk.
-func hookProbe(server string) error {
-	resp, err := (&http.Client{Timeout: hookProbeTimeout}).Get(server + "/v8/artifacts/status")
+func hookProbe(ctx context.Context, server string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/v8/artifacts/status", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}

@@ -204,8 +204,10 @@ Keep the quotes around `$(...)`. An image without the binary only logs that it w
 | --- | --- |
 | `go.mod` | exports `GOCACHEPROG` |
 | `build.gradle`, `settings.gradle` (also `.kts`) | writes the init script into `$GRADLE_USER_HOME` when that is set; exports `GRADLE_RO_DEP_CACHE` when the [read-only cache](#read-only-dependency-cache) is there |
-| `Cargo.toml` | exports `SCCACHE_WEBDAV_*`, and `RUSTC_WRAPPER=sccache` when the image has `sccache`; nothing when the server does not answer within 2 seconds |
+| `Cargo.toml` | exports `SCCACHE_WEBDAV_*`, and `RUSTC_WRAPPER=sccache` when the image has `sccache`; nothing when the server does not answer within 1 second |
 | `turbo.json` | exports `TURBO_API`, `TURBO_TEAM` and `TURBO_TOKEN` |
+| `go.mod`, with `--go-proxy` | exports `GOPROXY`, see [package proxies](#package-proxies-on-the-lan) |
+| `package.json` or a lock file, with `--npm-proxy` | exports `npm_config_registry`, `YARN_NPM_REGISTRY_SERVER` and `BUN_INSTALL_REGISTRY`, see [package proxies](#package-proxies-on-the-lan) |
 
 A tool the job has configured itself is left alone (`GOCACHEPROG`, `GRADLE_RO_DEP_CACHE`, `SCCACHE_WEBDAV_ENDPOINT`,
 `RUSTC_WRAPPER` or any `TURBO_*` of these is set). The token is printed as `"${CI_JOB_TOKEN}"`, not as its value.
@@ -213,6 +215,30 @@ Containers a job starts itself (`docker run`) get none of this: see [below](#con
 
 `silo hook post-build` drops the job's `silo db` leases. GitLab Runner does not run `post_build_script` after a failed
 script; those leases go when their `--ttl` ends. The flags of both are in the [command reference](cli.md#silo-hook).
+
+### Package proxies on the LAN
+
+Silo has no package proxy of its own, but `silo hook` can point every job at the ones you run: an Athens (or another Go
+module proxy) and a Verdaccio (or another npm registry proxy). Name them once in the runner's `config.toml`, or with
+`--go-proxy` and `--npm-proxy`:
+
+```toml
+  environment = ["SILO_URL=http://silo.example.com:4180", "SILO_GO_PROXY=http://192.0.2.10:3000", "SILO_NPM_PROXY=http://192.0.2.10:4873"]
+```
+
+Both `silo hook env` and `silo hook docker-args` first ask whether the proxy is up: `/healthz` of the Go one (`/` when it
+has no such route) and `/-/ping` of the npm one. All servers are asked at the same time, so a job waits at most 1 second
+in all, and one that does not answer is left out with a line on stderr. Like the rest of the hook this needs `SILO_URL`.
+
+- **Go.** `GOPROXY` becomes `<url>|https://proxy.golang.org,direct`. The `|` lets Go go on after any error, so a proxy
+  that restarts in the middle of a job does not fail it; after a `,` Go goes on only when a module is not found. That
+  also means the proxy can not be used to block modules.
+- **npm, pnpm, Yarn and Bun.** `npm_config_registry`, `YARN_NPM_REGISTRY_SERVER` and `BUN_INSTALL_REGISTRY` become
+  `<url>`. For an `http://` proxy `YARN_UNSAFE_HTTP_WHITELIST` gets its host too, without which Yarn 2 and later refuse
+  it. These tools have no second registry to go on to: a proxy that stops after the check fails the install.
+- **What the job has set stays.** Each variable is set only when the job has not set it. The npm ones are left out
+  altogether when `.npmrc`, `.yarnrc`, `.yarnrc.yml` or `bunfig.toml` in the root of the work tree names a registry, as
+  the variables would win over it. A registry for one scope (`@acme:registry=...`) is no obstacle.
 
 ### Containers a job starts itself: `silo hook docker-args`
 
@@ -240,6 +266,8 @@ works too, but the shell then expands the rest of the line twice: put a `\` befo
 | `build.gradle`, `settings.gradle` (also `.kts`) | `-v <cache>:/gradle-ro:ro -e GRADLE_RO_DEP_CACHE=/gradle-ro` when the host has the read-only cache |
 | `Cargo.toml` | `-e SCCACHE_WEBDAV_ENDPOINT=... -e SCCACHE_WEBDAV_USERNAME=silo -e SCCACHE_WEBDAV_PASSWORD=...` when the server answers |
 | `turbo.json` | `-e TURBO_API=... -e TURBO_TEAM=silo -e TURBO_TOKEN=...` |
+| `go.mod`, with `--go-proxy` | `-e 'GOPROXY=...'` when the proxy answers |
+| `package.json` or a lock file, with `--npm-proxy` | `-e npm_config_registry=... -e YARN_NPM_REGISTRY_SERVER=... -e BUN_INSTALL_REGISTRY=...` when the proxy answers |
 
 **The token.** Its value is never printed. `-e CI_JOB_TOKEN` has no value: docker takes it from its own environment. sccache
 and Turborepo want it under another name. When the job's environment has it there, as after `silo hook env`, that is

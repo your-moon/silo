@@ -281,6 +281,11 @@ nothing without a server URL or a token, and it leaves a tool alone that the job
 | `--gradle-ro-cache DIR` | `/var/lib/silo/gradle-ro/current` if present | Read-only Gradle dependency cache, exported as `GRADLE_RO_DEP_CACHE` when the directory exists. |
 | `--go-cache-dir DIR` | none | Sets `SILO_GO_CACHE_DIR`, the local cache directory of `silo gocacheprog`. |
 | `--read-only` | off | Sets `SILO_GO_CACHE_READONLY=1`: read the Go cache without uploading. The other tools still upload. |
+| `--go-proxy URL` | `$SILO_GO_PROXY` | Go module proxy on the LAN, such as Athens. With a `go.mod` and no `GOPROXY` of the job, sets `GOPROXY` to it when it answers, with `proxy.golang.org` and `direct` behind it. |
+| `--npm-proxy URL` | `$SILO_NPM_PROXY` | npm registry proxy on the LAN, such as Verdaccio. With a `package.json` or a lock file of npm, pnpm, Yarn or Bun, sets `npm_config_registry`, `YARN_NPM_REGISTRY_SERVER` and `BUN_INSTALL_REGISTRY` to it when it answers. |
+
+All servers are asked at the same time and have 1 second to answer; one that does not is left out. See
+[build-cache.md](build-cache.md#package-proxies-on-the-lan) for the two proxies.
 
 `silo hook docker-args` is for a job that calls `docker run` itself: it prints, as one line of quoted shell words, the
 flags that give the container the same caches. Use it through `eval`, and never as a bare `$(...)`:
@@ -317,12 +322,26 @@ at or above `--threshold`, up to `--timeout`. `--max-cpu-psi` and `--max-mem-psi
 the gate: the job then starts once every one of them is below its limit in the same reading. Always exits 0, also
 once the timeout expires; a pressure the kernel does not report holds nothing up.
 
+A virtual machine does not see how busy the machine below it is. `--peer HOST` adds that host's pressure, as the pool
+server at `--server` last heard it (`GET /api/v1/pressure`): each limit then holds for the highest of this host and its
+peers. `--max-cpu-psi` and `--max-mem-psi` have to be set for the peer's CPU and memory to count.
+
+```sh
+silo wait-io --peer ci-host-1 --max-cpu-psi 60 --max-mem-psi 20 --timeout 5m
+```
+
+What a peer reports is the `some` pressure over about a minute, also with `--metric full`, and it is up to a minute
+old. A server that does not answer within 1 second, a peer it does not know and a reading older than 180 seconds hold
+nothing up; a JSON line on stderr says so once, and another says which peer the job waits for.
+
 | flag | default | meaning |
 | --- | --- | --- |
 | `--threshold PCT` | `20` | Wait while `avg10` is at or above this percentage. |
 | `--metric full\|some` | `full` | Which `/proc/pressure/io` line to gate on (`full` or `some`). |
 | `--max-cpu-psi PCT` | `0` (off) | Also wait while the `some avg10` of `/proc/pressure/cpu` is at or above this percentage. |
 | `--max-mem-psi PCT` | `0` (off) | Also wait while the `some avg10` of `/proc/pressure/memory` is at or above this percentage. |
+| `--peer HOST` | none | Also go by the pressure of this host, by its name on the pool server. Repeatable. |
+| `--server URL` | `$SILO_URL` | Pool server to ask about the peers. Not asked without `--peer`. |
 | `--timeout DUR` | `60s` | Maximum wait before proceeding anyway. |
 | `--poll DUR` | `1s` | Polling interval while waiting. |
 | `--quiet` | off | Suppress stderr wait and resume messages. |

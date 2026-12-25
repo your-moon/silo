@@ -10,8 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/your-moon/silo/internal/buildcache"
 )
@@ -22,7 +25,8 @@ const hookToken = "glcbt-very-secret"
 func hookJob(t *testing.T, files ...string) string {
 	t.Helper()
 	for _, n := range []string{"SILO_URL", "GOCACHEPROG", "GRADLE_USER_HOME", "GRADLE_RO_DEP_CACHE", "RUSTC_WRAPPER", "SCCACHE_WEBDAV_ENDPOINT",
-		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV", "SILO_GO_CACHE_READONLY", "SILO_GO_CACHE_STATS"} {
+		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV", "SILO_GO_CACHE_READONLY", "SILO_GO_CACHE_STATS",
+		"SILO_GO_PROXY", "SILO_NPM_PROXY", "GOPROXY", "npm_config_registry", "NPM_CONFIG_REGISTRY", "BUN_INSTALL_REGISTRY", "YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST"} {
 		t.Setenv(n, "")
 	}
 	dir := t.TempDir()
@@ -494,6 +498,185 @@ func TestGoCacheStatsLine(t *testing.T) {
 		"summary": "silo gocacheprog: 420 local hits, 180 remote hits, 12 misses, 12 uploaded (1.4 MiB)", "local_hits": 420.0, "remote_hits": 180.0, "bytes_up": 1468006.0} {
 		if line[k] != want {
 			t.Errorf("%s = %v, want %v", k, line[k], want)
+		}
+	}
+}
+
+// answering is a server that gives status on path and 404 elsewhere, and counts what it is asked.
+func answering(t *testing.T, path string, status int) (string, *atomic.Int32) {
+	t.Helper()
+	var asked atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		if r.URL.Path != path {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL, &asked
+}
+
+func TestHookGoProxy(t *testing.T) {
+	const silo = "http://silo:1"
+	for name, c := range map[string]struct {
+		path   string
+		status int
+		used   bool
+	}{
+		"athens": {"/healthz", 200, true}, "no health route": {"/", 200, true}, "redirect": {"/healthz", 302, true},
+		"unhealthy": {"/healthz", 503, false}, "not a proxy": {"/x", 200, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hookJob(t, "go.mod")
+			url, _ := answering(t, c.path, c.status)
+			want := ""
+			if c.used {
+				want = url + "|https://proxy.golang.org,direct"
+			}
+			got, _, errs := evalHook(t, []string{"env", "--server", silo, "--go-proxy", url + "/"}, "GOPROXY")
+			if got["GOPROXY"] != want || strings.Contains(errs, "hook_proxy_skipped") == c.used {
+				t.Errorf("GOPROXY = %q, want %q; %s", got["GOPROXY"], want, errs)
+			}
+			argv, _, _ := dockerArgv(t, dockerSet, "--server", silo, "--go-proxy", url)
+			if slices.Contains(argv, "GOPROXY="+url+"|https://proxy.golang.org,direct") != c.used {
+				t.Errorf("docker-args: %q", argv)
+			}
+		})
+	}
+}
+
+// Go must go on to the next proxy when this one breaks in the middle of the job, which it does not do after a ",".
+func TestHookGoProxyFallsBackOnAnyError(t *testing.T) {
+	var asked atomic.Int32
+	next := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, nil)
+	}))
+	defer next.Close()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }))
+	defer broken.Close()
+	list := strings.Replace(goProxyList(broken.URL), "https://proxy.golang.org,direct", next.URL, 1)
+	c := exec.Command("go", "list", "-m", "example.com/none@v1.0.0")
+	c.Dir = t.TempDir()
+	c.Env = append(os.Environ(), "GOPROXY="+list, "GOMODCACHE="+t.TempDir(), "GOFLAGS=-modcacherw", "GOPRIVATE=", "GONOPROXY=", "GOWORK=off", "GOTOOLCHAIN=local")
+	if out, _ := c.CombinedOutput(); asked.Load() == 0 {
+		t.Errorf("go did not ask the next proxy of %s: %s", list, out)
+	}
+}
+
+func TestHookNpmProxy(t *testing.T) {
+	vars := []string{"npm_config_registry", "YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST", "BUN_INSTALL_REGISTRY", "GOPROXY"}
+	for _, marker := range []string{"package.json", "bun.lock", "bun.lockb", "yarn.lock", "pnpm-lock.yaml", "package-lock.json"} {
+		hookJob(t, marker)
+		url, _ := answering(t, "/-/ping", 200)
+		t.Setenv("SILO_URL", "http://silo:1")
+		t.Setenv("SILO_NPM_PROXY", url)
+		got, _, _ := evalHook(t, []string{"env"}, vars...)
+		argv, _, _ := dockerArgv(t, dockerSet)
+		for name, want := range map[string]string{"npm_config_registry": url, "YARN_NPM_REGISTRY_SERVER": url, "BUN_INSTALL_REGISTRY": url,
+			"YARN_UNSAFE_HTTP_WHITELIST": "127.0.0.1" /* else Yarn 2 and later stop */, "GOPROXY": ""} {
+			if got[name] != want {
+				t.Errorf("%s: %s = %q, want %q", marker, name, got[name], want)
+			}
+			if want != "" && !slices.Contains(argv, name+"="+want) {
+				t.Errorf("%s: docker-args has no %s: %q", marker, name, argv)
+			}
+		}
+	}
+	hookJob(t, "package.json")
+	url, _ := answering(t, "/-/ping", 500)
+	if _, out, errs := evalHook(t, []string{"env", "--server", "http://silo:1", "--npm-proxy", url}); out != "" || !strings.Contains(errs, "hook_proxy_skipped") {
+		t.Errorf("a broken proxy: %q %s", out, errs)
+	}
+	if _, out, errs := evalHook(t, []string{"env", "--server", "http://silo:1", "--npm-proxy", "verdaccio:4873"}); out != "" || !strings.Contains(errs, "hook_bad_proxy_url") {
+		t.Errorf("not a URL: %q %s", out, errs)
+	}
+}
+
+func TestHookProxiesLeaveTheJobsOwnSettingsAlone(t *testing.T) {
+	npm, npmAsked := answering(t, "/-/ping", 200)
+	goProxy, goAsked := answering(t, "/healthz", 200)
+	args := []string{"--server", "http://silo:1", "--npm-proxy", npm, "--go-proxy", goProxy, "--silo-bin", "/no/such/silo"}
+	check := func(name string, not ...string) {
+		t.Helper()
+		_, env, _ := evalHook(t, append([]string{"env"}, args...))
+		_, docker, _ := dockerArgv(t, dockerSet, args...)
+		for _, n := range not {
+			if strings.Contains(env, n+"=") || strings.Contains(docker, n+"=") {
+				t.Errorf("%s: replaced %s:\n%s%s", name, n, env, docker)
+			}
+		}
+	}
+	for own, not := range map[string][]string{
+		"GOPROXY": {"GOPROXY"}, "npm_config_registry": {"npm_config_registry"}, "NPM_CONFIG_REGISTRY": {"npm_config_registry"},
+		"BUN_INSTALL_REGISTRY": {"BUN_INSTALL_REGISTRY"}, "YARN_NPM_REGISTRY_SERVER": {"YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST"},
+		"YARN_UNSAFE_HTTP_WHITELIST": {"YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST"},
+	} {
+		hookJob(t, "go.mod", "package.json")
+		goAsked.Store(0)
+		t.Setenv(own, "own.example.com")
+		check(own, not...)
+		if own == "GOPROXY" && goAsked.Load() != 0 {
+			t.Error("asked a proxy that is not used")
+		}
+	}
+	// the variables would win over a registry in the project's files, and its private packages would be gone
+	all := []string{"npm_config_registry", "YARN_NPM_REGISTRY_SERVER", "BUN_INSTALL_REGISTRY"}
+	for file, text := range map[string]string{".npmrc": "a=b\nregistry=https://npm.example.com/\n", ".yarnrc": "registry \"https://npm.example.com\"\n",
+		".yarnrc.yml": "npmRegistryServer: https://npm.example.com\n", "bunfig.toml": "[install]\nregistry = \"https://npm.example.com\"\n"} {
+		dir := hookJob(t, "package.json")
+		os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644)
+		npmAsked.Store(0)
+		check(file, all...)
+		if npmAsked.Load() != 0 {
+			t.Errorf("%s: asked a proxy that is not used", file)
+		}
+	}
+	// one of a scope is no reason: npm goes on to use it
+	dir := hookJob(t, "package.json")
+	os.WriteFile(filepath.Join(dir, ".npmrc"), []byte("#registry=https://x\n@acme:registry=https://npm.example.com/\n"), 0o644)
+	if _, out, _ := evalHook(t, append([]string{"env"}, args...)); !strings.Contains(out, "npm_config_registry") {
+		t.Errorf("a scope's registry turned the proxy off: %q", out)
+	}
+}
+
+// With the runner's pre_build_script the job's environment is hook env's own work, and the container needs it too.
+func TestHookDockerArgsForwardsTheProxiesAfterHookEnv(t *testing.T) {
+	hookJob(t, "go.mod", "package.json")
+	npm, _ := answering(t, "/-/ping", 200)
+	goProxy, _ := answering(t, "/healthz", 200)
+	args := []string{"--server", "http://silo:1", "--npm-proxy", npm, "--go-proxy", goProxy}
+	vars := []string{"GOPROXY", "npm_config_registry", "YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST", "BUN_INSTALL_REGISTRY"}
+	env, _, _ := evalHook(t, append([]string{"env"}, args...), vars...)
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	argv, _, _ := dockerArgv(t, dockerSet, args...)
+	for _, v := range vars {
+		if env[v] == "" || !slices.Contains(argv, v+"="+env[v]) {
+			t.Errorf("no %s=%s in %q", v, env[v], argv)
+		}
+	}
+}
+
+// Three servers that take the connection and never answer cost a job one timeout, not three.
+func TestHookAsksAllServersAtOnce(t *testing.T) {
+	hookJob(t, "go.mod", "Cargo.toml", "package.json")
+	stop := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	defer hang.Close()
+	defer close(stop)
+	for _, cmd := range []string{"env", "docker-args"} {
+		var out, errb bytes.Buffer
+		start := time.Now()
+		cmdHook([]string{cmd, "--server", hang.URL, "--go-proxy", hang.URL, "--npm-proxy", hang.URL}, &out, &errb)
+		if d := time.Since(start); d > hookProbeTimeout*18/10 {
+			t.Errorf("%s took %s", cmd, d)
+		}
+		if n := strings.Count(errb.String(), "hook_proxy_skipped"); n != 2 || !strings.Contains(errb.String(), "hook_sccache_skipped") || strings.Contains(out.String(), "registry") {
+			t.Errorf("%s: %s%s", cmd, out.String(), errb.String())
 		}
 	}
 }
