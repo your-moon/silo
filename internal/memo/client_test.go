@@ -253,6 +253,7 @@ func TestRunSwitches(t *testing.T) {
 	s.vars["SILO_MEMO"] = "off"
 	s.run()
 	s.wantRan(2, "SILO_MEMO=off runs even on a hit")
+	e.svc.V.Wait() // wait for the seed lookup's background check before changing the store clock
 	e.svc.Store.Now = func() time.Time { return e.now.Add(time.Hour) }
 	delete(s.vars, "SILO_MEMO")
 
