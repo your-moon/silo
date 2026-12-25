@@ -39,6 +39,7 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo plan   [--target-used PCT] [--budgets] [--disk MOUNT] [--protect-recent 2h] [--include-unknown] [--config FILE] [--state-dir DIR]
   silo report [--out FILE.html] [--target-used PCT] [--config FILE] [--state-dir DIR]
   silo alerts [--config FILE] [--state-dir DIR | --data POOLDIR] [--json]     exit 1 if any crit; webhooks are sent by the server (fleet.yaml alerts.routes)
+  silo doctor --server URL [--json] [--strict] [--top N]                     what to fix first, read from a pool server; --strict: exit 1 if any crit
   silo push   --to URL --token-file FILE [--state-dir DIR]
   silo serve  --listen ADDR [--listen ADDR] --data DIR [--token-file LEGACYFILE] [--no-legacy-token] [--enroll-token-file FILE] [--fleet FILE] [--gitlab-token-file FILE] [--binary FILE] [--config FILE] [--keep-days 14]
   silo apply  [--plan-from latest] [--target-used PCT] [--budgets] [--max-delete 50GiB] [--yes] [--server URL --token-file FILE] [--config FILE] [--state-dir DIR]
@@ -82,6 +83,8 @@ func main() {
 		err = cmdReport(os.Args[2:])
 	case "alerts":
 		err = cmdAlerts(os.Args[2:])
+	case "doctor":
+		err = cmdDoctor(os.Args[2:], os.Stdout)
 	case "push":
 		err = cmdPush(os.Args[2:])
 	case "serve":

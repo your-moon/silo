@@ -125,6 +125,24 @@ See [deployment](deployment.md#the-pool-server).
 | `--binary FILE` | this executable | File served at `/download/silo` (linux/amd64 servers only by default). |
 | `--keep-days N` | `14` | Snapshots kept per host (at least one always). |
 
+### `silo doctor`
+
+Reads a pool server and says in plain English what to fix first: unhealthy hosts (also a disk that warns while
+`min_free` is too small for cleanup to act, and hosts on different versions), waits for a busy runner and the short
+jobs that belong on a fast one, commits that ran twice, flaky jobs, jobs that got slower, and caches and disk. Each
+finding has its size, over the server's last 7 days, and what to change, with the YAML to paste where there is some.
+It needs no token, reads four of the server's JSON endpoints at once (10 second timeout) and changes nothing.
+
+An endpoint that does not answer is listed under "Not checked" and the rest is still diagnosed. When none answers,
+the command fails with exit status 1.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--server URL` | `$SILO_URL` | Pool server URL. Required if the variable is not set. |
+| `--json` | off | Print every finding as a JSON array of `Severity` (`crit`, `warn` or `info`), `Category` (`unchecked`, `health`, `queue`, `pipelines`, `slowdowns` or `storage`), `Title`, `Detail`, `Action`, `ImpactS` (seconds lost) and `ImpactBytes`. |
+| `--strict` | off | Exit status 1 if any finding is `crit`. An endpoint that did not answer is a `warn`. |
+| `--top N` | `5` | Findings per category in the text output (`0` = all). `--json` always has all. |
+
 ### `silo push`
 
 Sends the newest local snapshots to a pool server (a failed push never touches them; the next one sends the

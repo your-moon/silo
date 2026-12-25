@@ -35,7 +35,24 @@ type Input struct {
 	Owners    []budget.Status
 	Now       time.Time
 	Interval  time.Duration
-	Limits    config.Alerts // already defaulted
+	Limits    config.Alerts    // already defaulted
+	Headrooms map[string]int64 // bytes each mount keeps in reserve (plan.Headroom.Keep); optional
+}
+
+// reserveHint starts what a disk-warn alert says when the disk warns but cleanup will not act on it.
+const reserveHint = " (reserve is "
+
+// CleanupIdle is whether an alert's message says that cleanup does not act yet, because the disk's reserve is
+// smaller than the free space it warns at. A reader of the API has only the message to go by.
+func CleanupIdle(message string) bool { return strings.Contains(message, reserveHint) }
+
+// idleHint is that hint, or empty when cleanup is due or the reserve is not known.
+func idleHint(d scan.Disk, keep int64, warnPct float64) string {
+	if keep <= 0 || d.Free < keep {
+		return ""
+	}
+	startsAt := 100 * float64(d.Used+d.Free-keep) / float64(d.Used+d.Free)
+	return fmt.Sprintf("%s%s, so cleanup starts at %.0f%%; raise disks.min_free to keep it under %.0f%%)", reserveHint, units.Human(keep), startsAt, warnPct)
 }
 
 func Compute(in Input) []Alert {
@@ -49,7 +66,7 @@ func Compute(in Input) []Alert {
 		case pct >= in.Limits.CritPct:
 			add("disk-crit:"+d.Mount, Crit, fmt.Sprintf("%s is %.0f%% used (%s free), at or above %.0f%%", d.Mount, pct, units.Human(d.Free), in.Limits.CritPct))
 		case pct >= in.Limits.WarnPct:
-			add("disk-warn:"+d.Mount, Warn, fmt.Sprintf("%s is %.0f%% used (%s free), at or above %.0f%%", d.Mount, pct, units.Human(d.Free), in.Limits.WarnPct))
+			add("disk-warn:"+d.Mount, Warn, fmt.Sprintf("%s is %.0f%% used (%s free), at or above %.0f%%", d.Mount, pct, units.Human(d.Free), in.Limits.WarnPct)+idleHint(d, in.Headrooms[d.Mount], in.Limits.WarnPct))
 		}
 		if f, ok := in.Forecasts[d.Mount]; ok && f.HasDaysFull && f.DaysFull < in.Limits.DaysFull {
 			add("days-full:"+d.Mount, Warn, fmt.Sprintf("%s fills in %.1f days at the 7-day rate (%s/day)", d.Mount, f.DaysFull, units.Human(int64(f.Rate7d))))

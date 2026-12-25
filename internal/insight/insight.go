@@ -215,8 +215,13 @@ func ComputeWith(cur, prev, week *scan.Snapshot, diskPts, ownerPts map[string][]
 	for _, o := range h.Owners {
 		owners = append(owners, o.Status)
 	}
+	headrooms := plan.HeadroomsWith(cfg, cur.Disks, growth)
+	keep := make(map[string]int64, len(headrooms))
+	for m, hr := range headrooms {
+		keep[m] = hr.Keep
+	}
 	h.Alerts = alerts.Compute(alerts.Input{Host: cur.Host, Snap: cur, Forecasts: fc, Owners: owners, Now: now,
-		Interval: cfg.Interval(), Limits: cfg.Thresholds()})
+		Interval: cfg.Interval(), Limits: cfg.Thresholds(), Headrooms: keep})
 	// Always on, whatever guest_headroom says: free space that could not take the guests filling up on top of
 	// this disk's own reserve.
 	for _, d := range cur.Disks {
@@ -233,6 +238,6 @@ func ComputeWith(cur, prev, week *scan.Snapshot, diskPts, ownerPts map[string][]
 		sandbox = apply.SandboxRoots(cur.Agent.SandboxProblems)
 	}
 	pol := apply.NewPolicy(cfg, sandbox)
-	h.Plan = plan.Build(cur, pol.Options(plan.Options{Headrooms: plan.HeadroomsWith(cfg, cur.Disks, growth), TargetPct: target, ProtectRecent: 2 * time.Hour, Now: cur.Time, Budgets: cfg.Budgets}))
+	h.Plan = plan.Build(cur, pol.Options(plan.Options{Headrooms: headrooms, TargetPct: target, ProtectRecent: 2 * time.Hour, Now: cur.Time, Budgets: cfg.Budgets}))
 	return h
 }

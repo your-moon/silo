@@ -41,6 +41,38 @@ func TestDiskThresholds(t *testing.T) {
 	}
 }
 
+// A disk can warn for ever while cleanup rightly does nothing, when its reserve is smaller than the free space it
+// warns at. The alert then says so; it says nothing more when cleanup is due or the reserve is not known.
+func TestDiskWarnSaysWhenCleanupIsNotDue(t *testing.T) {
+	const gib = 1 << 30
+	disk := scan.Disk{Mount: "/", Size: 150 * gib, Used: 132 * gib, Free: 18 * gib}
+	const plain = "/ is 88% used (18.0 GiB free), at or above 85%"
+	hint := plain + " (reserve is 12.0 GiB, so cleanup starts at 92%; raise disks.min_free to keep it under 85%)"
+	for name, c := range map[string]struct {
+		keep map[string]int64
+		want string
+		idle bool
+	}{
+		"free above the reserve": {map[string]int64{"/": 12 * gib}, hint, true},
+		"free is the reserve":    {map[string]int64{"/": 18 * gib}, plain + " (reserve is 18.0 GiB, so cleanup starts at 88%; raise disks.min_free to keep it under 85%)", true},
+		"free below the reserve": {map[string]int64{"/": 20 * gib}, plain, false},
+		"no reserve":             {map[string]int64{"/": 0}, plain, false},
+		"another mount's":        {map[string]int64{"/data": 12 * gib}, plain, false},
+		"not known":              {nil, plain, false},
+	} {
+		i := in(0)
+		i.Snap.Disks, i.Headrooms = []scan.Disk{disk}, c.keep
+		as := Compute(i)
+		if len(as) != 1 || as[0].Key != "h/disk-warn:/" || as[0].Level != Warn || as[0].Message != c.want {
+			t.Errorf("%s: %+v, want %q", name, as, c.want)
+			continue
+		}
+		if CleanupIdle(as[0].Message) != c.idle {
+			t.Errorf("%s: CleanupIdle is not %v", name, c.idle)
+		}
+	}
+}
+
 func TestDaysUntilFullAlert(t *testing.T) {
 	for days, want := range map[float64]bool{6.9: true, 7: false, 30: false} {
 		i := in(50)
