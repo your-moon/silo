@@ -3,14 +3,16 @@ import { live } from "../api";
 import { copyText } from "../copy";
 import { dur, num, plural, size } from "../format";
 import { figure, hours, lanesYAML, once, onceYAML, opens, share } from "../insights";
-import type { InsightsPage, Waste } from "../types";
-import { Name, Page, Section, Table } from "../ui";
+import type { AutoCancelView, InsightsPage, Waste } from "../types";
+import { Badge, Name, Page, Section, Table } from "../ui";
 
 export default function Insights() {
   const data = live<InsightsPage>(() => "/api/v1/ui/insights", "Key");
   const v = () => data.v!;
   const ranked = () => v().Ranked ?? [];
   const keys = createMemo(() => (data.v?.Ranked ?? []).map((w) => w.Key)); // by name, so that a section stays when its figure changes
+  // Where it works no copies are left to list, and its errors must show all the same.
+  const alone = () => (keys().includes("copies") ? undefined : autoCancel(v()));
   return (
     <Page title="Insights" data={data} sub="What CI wasted in the last 7 days, the most time first, and what to change about it.">
       <Show when={!v().Named}>
@@ -30,6 +32,7 @@ export default function Insights() {
           )}
         </For>
       </Show>
+      <Show when={alone()}>{(a) => <Section id="auto-cancel" title="Auto-cancel"><AutoCancel of={a()} /></Section>}</Show>
     </Page>
   );
 }
@@ -102,10 +105,42 @@ const Flaky = (props: Part) => (
   </Section>
 );
 
+/** Auto-cancel, unless it is off or the server is from before it. */
+const autoCancel = (v: InsightsPage) => (v.AutoCancel && (v.AutoCancel.Mode || "off") !== "off" ? v.AutoCancel : undefined);
+
+/** Whether the server cancels pipelines that a newer one made useless, and what that saved. */
+const AutoCancel = (props: { of: AutoCancelView }) => {
+  const observe = () => props.of.Mode === "observe";
+  const n = () => (observe() ? props.of.WouldCancel : props.of.Canceled);
+  return (
+    <>
+      <p class="auto">
+        <Badge tone={observe() ? "warning" : "ok"}>{props.of.Mode}</Badge>
+        <span>
+          <Show when={n()} fallback={observe() ? "Auto-cancel only watches, and has seen no pipeline to cancel yet." : "Auto-cancel is on and has canceled no pipeline yet."}>
+            {observe() ? "Auto-cancel only watches. It would have canceled" : "Auto-cancel stopped"} <b>{plural(n(), "pipeline")}</b> and saved <b>{hours(props.of.SavedS)}</b> on the runners.
+          </Show>
+        </span>
+      </p>
+      <Show when={props.of.LastError}><p class="note">Auto-cancel failed last time: {props.of.LastError}</p></Show>
+      <Show when={props.of.Recent?.length}>
+        <Table label="Recent auto-cancel actions" heads={["Project", "Pipeline", "Reason", "Result", "When>"]} drop="4">
+          <tbody>
+            <For each={props.of.Recent}>
+              {(r) => <tr><td class="main">{r.Project}</td><td class="q"><PipelineLink id={r.PipelineID} /></td><td class="long">{r.Reason}</td><td class="q">{r.DryRun ? "would cancel" : "canceled"}</td><td class="n q">{r.When}</td></tr>}
+            </For>
+          </tbody>
+        </Table>
+      </Show>
+    </>
+  );
+};
+
 const Copies = (props: Part) => {
   const of = (both: boolean) => (props.v.Copies ?? []).filter((c) => c.PushAndMR === both).map((c) => c.Project).join(", ");
   return (
     <Section id="copies" title="The same commit twice" lede="Several pipelines ran the same jobs on one commit at the same time. The time is what the copies took on a runner.">
+      <Show when={autoCancel(props.v)}>{(a) => <AutoCancel of={a()} />}</Show>
       <Table heads={["Project", "Example", "What to change", "Commits>", "Time lost>"]} drop="2">
         <tbody>
           <For each={props.v.Copies}>

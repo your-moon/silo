@@ -2,7 +2,7 @@ import { For, Show, untrack } from "solid-js";
 import { live } from "../api";
 import { warmth } from "../insights";
 import { Badge, Name, Page, Section, Table } from "../ui";
-import type { CachesPage } from "../types";
+import type { BuildCacheProjectRow, CachesPage } from "../types";
 import { Copyable } from "./Insights";
 
 export default function Caches() {
@@ -20,6 +20,7 @@ export default function Caches() {
             <tbody><For each={v().BuildCache}>{(b) => <tr><td class="main">{b.Proto}</td><td class="n">{b.Entries}</td><td class="n">{b.Size}</td><td class="n">{b.Hits}</td><td class="n">{b.Misses}</td><td class="n"><Rate of={b} /></td><td class="n">{b.Puts}</td><td class="n q">{b.Rejected}</td></tr>}</For></tbody>
           </Table>
         </Show>
+        <Show when={v().BuildCacheProjects?.length}><ByProject rows={v().BuildCacheProjects!} /></Show>
         <Connect open={!v().BuildCache?.length} />
       </Section>
       <Show when={any()} fallback={<p class="empty">No other cache yet. The rest of this page fills in once hosts report project caches, or when <code>silo db</code> or pre-warmed images are set up.</p>}>
@@ -88,9 +89,20 @@ export default function Caches() {
   );
 }
 
-type Proto = NonNullable<CachesPage["BuildCache"]>[number];
+/** Whose the build cache is. It starts open where the list is short, and stays as its reader left it. */
+function ByProject(props: { rows: BuildCacheProjectRow[] }) {
+  const start = untrack(() => props.rows.length <= 10);
+  return (
+    <details class="fix" open={start}>
+      <summary>By project ({props.rows.length})</summary>
+      <Table label="Build cache by project" heads={["Project", "Protocol", "Entries>", "Size>", "Hits>", "Misses>", "Hit rate>", "Stored>"]}>
+        <tbody><For each={props.rows}>{(p) => <tr><td class="main">{p.Project}<Show when={p.Branch}><small>other branches</small></Show></td><td>{p.Proto}</td><td class="n">{p.Entries}</td><td class="n">{p.Size}</td><td class="n">{p.Hits}</td><td class="n">{p.Misses}</td><td class="n"><Rate of={p} /></td><td class="n">{p.Puts}</td></tr>}</For></tbody>
+      </Table>
+    </details>
+  );
+}
 
-const Rate = (props: { of: Proto }) => (
+const Rate = (props: { of: Pick<BuildCacheProjectRow, "Hits" | "Misses" | "Rate"> }) => (
   <Show when={warmth(props.of) !== "cold"} fallback={<span class="mut">no hit yet</span>}>
     <span class={warmth(props.of) === "warm" ? "badge good" : "main"}>{props.of.Rate}</span>
   </Show>

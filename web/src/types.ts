@@ -71,6 +71,12 @@ export type InsightsPage = {
   Cold: List<{ Project: string; Link: string; Host: string; Kind: string }>; ColdMore: number;
   Copied: number; CopyBytes: number;
   Unowned: List<{ Host: string; Kind: string; Name: string; Size: number }>; UnownedMore: number; OwnersYAML: string;
+  AutoCancel?: AutoCancelView | null;
+};
+/** What the server did about pipelines that ran twice. Observe only counts what it would have canceled. Older servers send none. */
+export type AutoCancelView = {
+  Mode: string; Canceled: number; WouldCancel: number; SavedS: number; LastError?: string;
+  Recent?: List<{ When: string; Project: string; PipelineID: number; Reason: string; DryRun: boolean }>;
 };
 
 export type Alert = { Host: string; Level: string; Tone: Tone; Message: string };
@@ -121,6 +127,11 @@ export type CachesPage = {
     Projects: List<{ Project: string; Hits: string; Builds: string; HitMS: string; BuildMS: string }>;
   }>;
   BuildCache: List<{ Proto: string; Entries: string; Size: string; Hits: string; Misses: string; Rate: string; Puts: string; Rejected: string }>;
+  BuildCacheProjects?: List<BuildCacheProjectRow>;
+};
+/** One protocol of one project. Branch: of its other branches and merge requests, which are kept apart. Older servers send none. */
+export type BuildCacheProjectRow = {
+  Project: string; Proto: string; Entries: string; Size: string; Hits: string; Misses: string; Rate: string; Puts: string; Branch?: boolean;
 };
 
 /** One point of a server's load. All but T, Load1 and Jobs are percentages. */

@@ -46,6 +46,33 @@ and `--token-file` it sends them to the pool server; a server from before this c
 | flag | default | meaning |
 | --- | --- | --- |
 | `--json` | off | Print what was recorded as JSON. |
+| `--emergency-free-pct PCT` | `0` (off) | A disk with less than this percentage free is an emergency: the pulse carries its mount in `low_disk` and logs `emergency_low_disk`. |
+| `--emergency-cmd CMD` | none | Shell command to start in an emergency, at most once in 3 minutes however long the disk stays low. Needs `--emergency-free-pct`. |
+
+`silo apply` comes round every 5 minutes, and a runaway build can fill a disk in less. With both flags the pulse
+notices within a minute and starts the cleanup early. It measures the disks of the newest scan again, so there must
+have been one. A command that fails is logged, with the end of its output, and the pulse is sent all the same. The
+command ends with the pulse, after 50 seconds at the latest, so let it start a unit instead of doing the work. It
+cannot do the work under `silo-pulse.service` anyway: it runs as the `silo` user, who may delete nothing there.
+
+```ini
+# systemctl edit silo-pulse.service
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/silo pulse --state-dir /var/lib/silo/local --emergency-free-pct 5 --emergency-cmd "systemctl start --no-block silo-apply.service" $SILO_SCAN_ARGS
+# Only if /home is a disk of its own: the unit hides it from the pulse otherwise.
+ProtectHome=read-only
+```
+
+The `silo` user needs leave to start that unit:
+
+```js
+// /etc/polkit-1/rules.d/50-silo-apply.rules
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "silo-apply.service" &&
+      action.lookup("verb") == "start" && subject.user == "silo") return polkit.Result.YES;
+});
+```
 
 ### `silo plan`
 

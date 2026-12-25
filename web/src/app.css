@@ -353,6 +353,11 @@ tr.end .text{margin-top:4px;font-size:13px;color:var(--muted)}
 /* a build cache most lookups hit */
 .badge.good{background:var(--fg);color:var(--paper);font-weight:600}
 
+/* what auto-cancel did */
+.auto{display:flex;align-items:baseline;gap:10px;color:var(--fg)}
+.auto .badge{flex:none}
+.auto b{font-weight:600}
+
 /* one server */
 .servers{display:flex;flex-direction:column;gap:14px}
 .server{display:flex;flex-direction:column;gap:16px}
