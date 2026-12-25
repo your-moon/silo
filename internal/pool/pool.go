@@ -71,7 +71,8 @@ type Server struct {
 	Memo            *memo.Service       // DATA/memo, job tokens verified against fleet.yaml gitlab_url
 	BuildCache      *buildcache.Service // build_cache.dir of the serve config: remote build cache (Gradle); nil = off
 
-	GitLab *gitlab.Reader // asks fleet.yaml's gitlab_url about pipelines; nil without a token
+	GitLab   *gitlab.Reader       // asks fleet.yaml's gitlab_url about pipelines; nil without a token
+	canceler *gitlab.AutoCanceler // cancels redundant pipelines as fleet.yaml's auto_cancel says; set with GitLab
 
 	// CacheStatsFrom is the address of the pool server that holds the build cache and the memo records, for a server
 	// that only shows pages. Serve asks it, and its numbers stand in where this server has none. Empty: off.
@@ -124,7 +125,7 @@ func (s *Server) AskGitLab(token func() (string, error)) {
 		return out
 	}
 	r.Open = s.openProjects
-	s.GitLab = r
+	s.GitLab, s.canceler = r, s.newAutoCanceler(r)
 }
 
 // openProjects are those with a pipeline that still runs or that GitLab has not finished, so a job of theirs may wait.
@@ -230,6 +231,7 @@ func (s *Server) Serve(ctx context.Context, addrs []string) error {
 	go s.warm()
 	if s.GitLab != nil {
 		go s.GitLab.Run(ctx)
+		go s.AutoCancel(ctx)
 	}
 	if s.CacheStatsFrom != "" {
 		go s.pollCacheStats(ctx)

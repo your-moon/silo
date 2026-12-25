@@ -1,6 +1,7 @@
 // Package gitlab reads what a runner's log does not say about a pipeline: why GitLab started it, for which commit and
-// merge request, how it ended, and what its jobs are called. It only reads (a token with read_api is enough), asks
-// about each pipeline until it has settled, and keeps the answers in one file.
+// merge request, how it ended, and what its jobs are called. The Reader only reads (a token with read_api is enough),
+// asks about each pipeline until it has settled, and keeps the answers in one file. The AutoCanceler is the one part
+// that changes something in GitLab, and only when auto_cancel of fleet.yaml says so.
 package gitlab
 
 import (

@@ -293,3 +293,48 @@ func TestGitlabURL(t *testing.T) {
 		t.Fatal("a URL without a scheme must be refused")
 	}
 }
+
+func TestAutoCancel(t *testing.T) {
+	branches, names := []string{"main", "master", "dev", "develop", "release/*", "prod*"}, []string{"deploy", "release", "publish", "migrate"}
+	for text, mode := range map[string]string{"defaults: {mode: observe}\n": "off", "auto_cancel:\n": "off", "auto_cancel: {}\n": "off", "auto_cancel: {mode: off}\n": "off",
+		"auto_cancel: {mode: observe}\n": "observe", "auto_cancel: {mode: auto}\n": "auto"} {
+		fl, err := Parse([]byte(text))
+		if err != nil {
+			t.Errorf("%q: %v", text, err)
+			continue
+		}
+		if c := fl.AutoCancel(); c.Mode != mode || !*c.SameCommitPushMR || !*c.SupersededMR || c.MinAgeSeconds != 10 ||
+			!reflect.DeepEqual(c.ProtectBranches, branches) || !reflect.DeepEqual(c.ProtectJobs, names) {
+			t.Errorf("%q: %+v", text, c)
+		}
+	}
+	if c := (*Fleet)(nil).AutoCancel(); c.Mode != "off" || c.SupersededMR == nil {
+		t.Errorf("no file: %+v", c)
+	}
+	fl, err := Parse([]byte("auto_cancel: {mode: auto, same_commit_push_and_mr: false, superseded_mr: false, protect_branches: [\"hotfix/*\"], protect_jobs: [], min_age_seconds: 45}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fl.AutoCancel()
+	if *c.SameCommitPushMR || *c.SupersededMR || len(c.ProtectBranches) != 1 || len(c.ProtectJobs) != 0 || c.MinAgeSeconds != 45 {
+		t.Errorf("%+v", c)
+	}
+	c.ProtectBranches[0], *c.SupersededMR = "x", true
+	if c := fl.AutoCancel(); c.ProtectBranches[0] != "hotfix/*" || *c.SupersededMR {
+		t.Errorf("a caller changed the file's own: %+v", c)
+	}
+	for text, want := range map[string]string{
+		"auto_cancel: {mode: on}":                        "auto_cancel.mode",
+		"auto_cancel: {mode: Auto}":                      "auto_cancel.mode",
+		"auto_cancel: {mode: auto, protect_branch: [x]}": "protect_branch",
+		"auto_cancel: {min_age_seconds: -1}":             "auto_cancel.min_age_seconds",
+		"auto_cancel: {protect_branches: [\"rel[\"]}":    "auto_cancel.protect_branches",
+		"auto_cancel: {protect_branches: [\"\"]}":        "auto_cancel.protect_branches",
+		"auto_cancel: {protect_jobs: [\" \"]}":           "auto_cancel.protect_jobs",
+		"defaults: {auto_cancel: {mode: auto}}":          "auto_cancel", // not a key of a host
+	} {
+		if _, err := Parse([]byte(text)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", text, err, want)
+		}
+	}
+}

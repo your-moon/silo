@@ -145,8 +145,15 @@ The pool server's file. Beside the keys below, `defaults`, each group and each h
 | key | meaning |
 | --- | --- |
 | `ui_projects` | GitLab groups and projects the web app may name, e.g. `[group-a, group-b/service]`. An entry matches that path and everything below it, on whole segments, in any case. Empty or missing: everything is shown. Other teams' jobs still take slots and places in line, without a name; their disk data shows as sizes without a name. A project whose path is not known counts as another team's. It covers the web app and `/api/v1/ui/`, not `/api/v1/hosts`, `/metrics` or alerts. |
-| `gitlab_url` | The GitLab that job tokens are verified against (`GET <gitlab_url>/api/v4/job`). It must be an `http://` or `https://` URL. Without it every `silo memo` lookup misses and every record or build cache write is refused. Project ids on the pages also link to it. With `silo serve --gitlab-token-file` it is also asked, over https only, about the pipelines the runners took jobs of. |
+| `gitlab_url` | The GitLab that job tokens are verified against (`GET <gitlab_url>/api/v4/job`). It must be an `http://` or `https://` URL. Without it every `silo memo` lookup misses and every record or build cache write is refused. Project ids on the pages also link to it. With `silo serve --gitlab-token-file` it is also asked, over https only, about the pipelines the runners took jobs of, and `auto_cancel` works through it. |
 | `runner_pools` | Map of pool name to a list of runner names (the `runner_name` the runner journal logs). The CI speed section compares job times only inside a pool. A runner may be in one pool only. |
+| `auto_cancel` | Cancel pipelines that do the work of another one, see [below](#canceling-redundant-pipelines). Missing: off. An unknown key in it is refused. |
+| `auto_cancel.mode` | `off` (default), `observe` (say what would be canceled, cancel nothing) or `auto`. |
+| `auto_cancel.same_commit_push_and_mr` | Cancel the push pipeline of a commit that also has an active merge request pipeline. Default `true`. |
+| `auto_cancel.superseded_mr` | Cancel the older active pipelines of an open merge request and keep the newest. Default `true`. |
+| `auto_cancel.protect_branches` | Branches whose pipelines are never canceled, as names or patterns, in any case. `*` stops at a `/`, but a pattern also covers what lies below a match: `release/*` protects `release/1/2`. Default `[main, master, dev, develop, "release/*", "prod*"]`; a list replaces it. The project's default branch is always protected. |
+| `auto_cancel.protect_jobs` | Parts of job names, in any case. A pipeline with such a job that started, ended, is about to start or waits for a person is never canceled. Default `[deploy, release, publish, migrate]`; a list replaces it. |
+| `auto_cancel.min_age_seconds` | A younger pipeline is left alone. Default 10; 0 means the default. |
 | `defaults` | `silo.yaml` keys for every host. A host the file does not name gets `defaults` with `mode` forced to `observe`. |
 | `groups` | Map of group name to a group entry. |
 | `groups.NAME.hosts` | List of host names in the group; the other keys of the entry are `silo.yaml` keys for those hosts. |
@@ -166,6 +173,45 @@ the groups), then its own entry under `hosts`. Maps merge key by key; lists and 
 The server reloads the file when it changes and never writes it. A file that does not parse, has an unknown key, or
 does not validate for some host is refused: the server keeps serving the last good one and the pool page says
 "fleet.yaml refused".
+
+### Canceling redundant pipelines
+
+With `auto_cancel` the pool server cancels pipelines that do the work of another one, without a change to any
+`.gitlab-ci.yml`:
+
+```yaml
+auto_cancel:
+  mode: observe          # look at what it would cancel first, then set auto
+  protect_branches: [main, develop, "release/*", "hotfix/*"]
+  protect_jobs: [deploy, release, publish, migrate, seed]
+```
+
+It needs `gitlab_url` and `silo serve --gitlab-token-file`. For `observe` a token with `read_api` is enough. `auto`
+needs one with the `api` scope, of a user who may cancel pipelines in those projects: **such a token can change
+everything that user can**, so give it to a bot user with the Developer role in only the projects concerned. When GitLab
+refuses a cancel, nothing more is tried for 10 minutes.
+
+Every 30 seconds it looks at the projects that have a pipeline going and whose jobs ran on these runners within the
+week. Two kinds of pipelines are redundant:
+
+- a `push` pipeline while a merge request pipeline of the exact same commit is active. A job that only the push pipeline
+  has is then not run. A merged results pipeline runs on a commit of its own, so it never matches a push;
+- a pipeline of an open merge request while a newer one of the same merge request is active.
+
+Before it cancels one, Silo asks GitLab again about both, and leaves the pipeline alone when it
+
+- runs for a tag, for the project's default branch or for a branch in `protect_branches` (for a merge request that is
+  its source branch);
+- was started by anything but a push or a merge request: a schedule, the web page, a trigger, the API, another pipeline;
+- belongs to a merge train;
+- has a job in `protect_jobs`, also in a child pipeline, that is not merely `created` or skipped;
+- is younger than `min_age_seconds`;
+- or when any of this could not be read.
+
+Each pipeline is tried once. The mode and the lists are read before every look, so a change needs no restart, and while
+`fleet.yaml` is refused nothing is canceled. The server logs `redundant_pipeline` for each one, with `dry_run` true in
+`observe`. A job that starts in the moment between the last question and the cancel cannot be seen: GitLab has no way to
+cancel a pipeline only if nothing in it changed.
 
 ### Alert webhook
 

@@ -4,6 +4,7 @@
 //	groups:   {NAME: {hosts: [..], any silo.yaml keys}}
 //	hosts:    {NAME: {any silo.yaml keys}}
 //	alerts:   {routes: [{match: {group|host|level}, webhook: URL}]}   (server-side routing, not a host key)
+//	auto_cancel: {mode: off|observe|auto, ...}                        (server-side, not a host key)
 //
 // Merge order, lowest first: defaults, every group that lists the host (in the
 // order the file lists the groups), the host's own entry. Maps merge key by
@@ -15,6 +16,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -39,6 +41,77 @@ type Fleet struct {
 	pools    map[string][]string
 	gitlab   string
 	ui       []string
+	cancel   AutoCancelConfig // with the defaults filled in
+}
+
+// AutoCancelConfig is auto_cancel: which redundant pipelines the server cancels in GitLab, and which it never touches.
+type AutoCancelConfig struct {
+	Mode             string   `yaml:"mode,omitempty"`                    // off (default) | observe | auto
+	SameCommitPushMR *bool    `yaml:"same_commit_push_and_mr,omitempty"` // nil: true
+	SupersededMR     *bool    `yaml:"superseded_mr,omitempty"`           // nil: true
+	ProtectBranches  []string `yaml:"protect_branches,omitempty"`        // path.Match patterns; nil: the default list
+	ProtectJobs      []string `yaml:"protect_jobs,omitempty"`            // parts of job names; nil: the default list
+	MinAgeSeconds    int      `yaml:"min_age_seconds,omitempty"`         // 0: the default
+}
+
+// The modes of auto_cancel.
+const (
+	AutoCancelOff     = "off"
+	AutoCancelObserve = "observe"
+	AutoCancelAuto    = "auto"
+)
+
+const autoCancelMinAge = 10 // seconds
+
+// UnmarshalYAML refuses unknown keys: a misspelled guard must not silently leave a pipeline unprotected.
+func (c *AutoCancelConfig) UnmarshalYAML(n *yaml.Node) error {
+	type plain AutoCancelConfig
+	return n.Load((*plain)(c), yaml.WithV3Defaults(), yaml.WithKnownFields())
+}
+
+// filled checks the config and puts the defaults in. A nil one is off.
+func (c *AutoCancelConfig) filled() (AutoCancelConfig, error) {
+	var out AutoCancelConfig
+	if c != nil {
+		out = *c
+	}
+	switch out.Mode {
+	case "":
+		out.Mode = AutoCancelOff
+	case AutoCancelOff, AutoCancelObserve, AutoCancelAuto:
+	default:
+		return out, fmt.Errorf("auto_cancel.mode: want off, observe or auto, got %q", out.Mode)
+	}
+	if out.MinAgeSeconds < 0 {
+		return out, fmt.Errorf("auto_cancel.min_age_seconds: %d is negative", out.MinAgeSeconds)
+	}
+	if out.MinAgeSeconds == 0 {
+		out.MinAgeSeconds = autoCancelMinAge
+	}
+	yes, also := true, true
+	if out.SameCommitPushMR == nil {
+		out.SameCommitPushMR = &yes
+	}
+	if out.SupersededMR == nil {
+		out.SupersededMR = &also
+	}
+	if out.ProtectBranches == nil {
+		out.ProtectBranches = []string{"main", "master", "dev", "develop", "release/*", "prod*"}
+	}
+	if out.ProtectJobs == nil {
+		out.ProtectJobs = []string{"deploy", "release", "publish", "migrate"}
+	}
+	for _, p := range out.ProtectBranches {
+		if _, err := path.Match(p, ""); err != nil || strings.TrimSpace(p) == "" {
+			return out, fmt.Errorf("auto_cancel.protect_branches: %q is not a branch name or pattern", p)
+		}
+	}
+	for _, j := range out.ProtectJobs {
+		if strings.TrimSpace(j) == "" {
+			return out, fmt.Errorf("auto_cancel.protect_jobs: a job name is empty")
+		}
+	}
+	return out, nil
 }
 
 type file struct {
@@ -51,7 +124,9 @@ type file struct {
 	// GitlabURL is the GitLab that job tokens are verified against (`silo memo`). Empty: memo lookups miss.
 	GitlabURL string `yaml:"gitlab_url"`
 	// UIProjects are the groups and projects the web app may name; empty: all.
-	UIProjects []string                  `yaml:"ui_projects"`
+	UIProjects []string `yaml:"ui_projects"`
+	// AutoCancel makes the server cancel redundant pipelines. Missing: off.
+	AutoCancel *AutoCancelConfig         `yaml:"auto_cancel,omitempty"`
 	Defaults   map[string]any            `yaml:"defaults"`
 	Groups     yaml.Node                 `yaml:"groups"`
 	Hosts      map[string]map[string]any `yaml:"hosts"`
@@ -79,6 +154,10 @@ func Parse(b []byte) (*Fleet, error) {
 		return nil, fmt.Errorf("gitlab_url: want an http(s) URL, got %q", f.GitlabURL)
 	}
 	if err := validateUIProjects(fl.ui); err != nil {
+		return nil, err
+	}
+	var err error
+	if fl.cancel, err = f.AutoCancel.filled(); err != nil {
 		return nil, err
 	}
 	if err := validatePools(fl.pools); err != nil {
@@ -286,6 +365,20 @@ func (f *Fleet) Routes() []alerts.Route { return append([]alerts.Route(nil), f.r
 
 // GitlabURL is gitlab_url: where job tokens are verified. Empty when the file has none.
 func (f *Fleet) GitlabURL() string { return f.gitlab }
+
+// AutoCancel is auto_cancel with its defaults filled in; off without a file or without the key.
+func (f *Fleet) AutoCancel() AutoCancelConfig {
+	if f == nil {
+		out, _ := (*AutoCancelConfig)(nil).filled()
+		return out
+	}
+	out := f.cancel
+	same, superseded := *f.cancel.SameCommitPushMR, *f.cancel.SupersededMR
+	out.SameCommitPushMR, out.SupersededMR = &same, &superseded
+	out.ProtectBranches = append([]string(nil), out.ProtectBranches...)
+	out.ProtectJobs = append([]string(nil), out.ProtectJobs...)
+	return out
+}
 
 // RunnerPools is the runner_pools map: pool name -> runner names. Empty when the file has none.
 func (f *Fleet) RunnerPools() map[string][]string {
