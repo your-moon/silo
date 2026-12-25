@@ -7,7 +7,7 @@ import { RANGES, ServerCard } from "./Server";
 
 export default function Host(props: { name: string }) {
   const data = live<HostPage>(() => `/api/v1/ui/hosts/${encodeURIComponent(props.name)}`, "Name");
-  const now = live<ServersPage>(() => `/api/v1/ui/servers?host=${encodeURIComponent(props.name)}&hours=${param("range") || 1}`, "Host");
+  const now = live<ServersPage>(() => `/api/v1/ui/servers?host=${encodeURIComponent(props.name)}&hours=${param("range") || 1}`, "Host", ["gen"]);
   const v = () => data.v!;
   const [warns, setWarns] = createSignal(false);
   return (

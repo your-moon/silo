@@ -11,7 +11,7 @@ const ALERTS = 12;
 
 export default function Hosts() {
   const data = live<HostsPage>(() => "/api/v1/ui/hosts", "Host");
-  const servers = live<ServersPage>(() => `/api/v1/ui/servers?hours=${param("range") || 1}`, "Host");
+  const servers = live<ServersPage>(() => `/api/v1/ui/servers?hours=${param("range") || 1}`, "Host", ["gen"]);
   const v = () => data.v!;
   const groups = () => Object.keys(data.v?.Groups ?? {}).sort();
   const seen = createMemo(() => pick(data.v?.Rows ?? [], data.v?.Alerts ?? [], data.v?.Groups ?? {}, param("group"), param("q")));

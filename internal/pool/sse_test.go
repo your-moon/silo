@@ -61,17 +61,33 @@ func TestAPushedSnapshotReachesOpenPagesAtOnce(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("%s %v", resp.Status, resp.Header)
 	}
-	if a, b := next(t, lines), next(t, lines); a != "event: tick" || b != `data: {"gen":0,"waiting":0}` {
+	if a, b := next(t, lines), next(t, lines); a != "event: tick" || b != `data: {"gen":0,"waiting":0,"gitlab":0}` {
 		t.Fatalf("where things stand comes first: %q %q", a, b)
 	}
 	post(t, ts, "Bearer s3cret", snapJSON("ci-1", time.Minute, nil))
-	if a, b := next(t, lines), next(t, lines); a != "event: update" || b != `data: {"gen":1,"waiting":0}` {
+	if a, b := next(t, lines), next(t, lines); a != "event: update" || b != `data: {"gen":1,"waiting":0,"gitlab":0}` {
 		t.Errorf("%q %q", a, b)
 	}
 	select {
 	case l := <-lines:
 		t.Errorf("nothing changed since, yet: %q", l)
 	case <-time.After(1200 * time.Millisecond):
+	}
+}
+
+// What GitLab told about pipelines is counted apart from what hosts report.
+func TestNewsFromGitLabReachesOpenPages(t *testing.T) {
+	srv, _ := withJobs(t, 2)
+	ts := serve(t, srv.Handler())
+	_, lines := listen(t, ts.URL+"/api/v1/ui/events")
+	if a, b := next(t, lines), next(t, lines); a != "event: tick" || b != `data: {"gen":1,"waiting":0,"gitlab":0}` {
+		t.Fatalf("%q %q", a, b)
+	}
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := next(t, lines), next(t, lines); a != "event: update" || b != `data: {"gen":1,"waiting":0,"gitlab":1}` {
+		t.Errorf("%q %q", a, b)
 	}
 }
 

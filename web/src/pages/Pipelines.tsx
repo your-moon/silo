@@ -27,8 +27,8 @@ export default function Pipelines() {
   const [asked, setAsked] = createSignal(url());
   createEffect(on([() => param("q"), () => param("sort"), () => param("hour")], () => setAsked(url()), { defer: true }));
   const data = live<PipelinesPage>(asked, "Key");
-  const servers = live<ServersPage>(() => "/api/v1/ui/servers", "Host");
-  const waiting = live<WaitingPage>(() => "/api/v1/ui/waiting", "Key");
+  const servers = live<ServersPage>(() => "/api/v1/ui/servers", "Host", ["gen"]);
+  const waiting = live<WaitingPage>(() => "/api/v1/ui/waiting", "Key", ["waiting", "gen"]); // gen: a server took one of them
 
   let input!: HTMLInputElement;
   let timer = 0;

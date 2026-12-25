@@ -13,9 +13,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,6 +95,7 @@ type Reader struct {
 	known  map[string]Info
 	err    string
 	left   int
+	rev    atomic.Uint64 // see Rev
 
 	projects map[string]*projectQueue // by path: what waits, kept in memory only
 	heard    time.Time
@@ -132,6 +135,21 @@ func (r *Reader) Get(project, pipeline int64) (Info, bool) {
 	defer r.mu.Unlock()
 	i, ok := r.known[key(project, pipeline)]
 	return i, ok && !i.Hidden
+}
+
+// Rev changes when a round learned something about a pipeline or forgot one, so what was made from Get is out of date.
+// The same answer again does not change it, nor does what waits (see Waiting). A nil Reader stays at 0.
+func (r *Reader) Rev() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.rev.Load()
+}
+
+// tellsMore says b holds something a does not, apart from when and how it was asked.
+func tellsMore(a, b Info) bool {
+	a.At, a.Asked = b.At, b.Asked
+	return !reflect.DeepEqual(a, b)
 }
 
 // State is the last error, empty when GitLab answers, and how many pipelines it has yet to be asked about.
@@ -193,11 +211,11 @@ func (r *Reader) Round(ctx context.Context) error {
 		}
 	}
 	due = append(due, old...)
-	changed := false
+	changed, news := false, false // news: more than the time of asking changed
 	for k := range r.known {
 		if !wanted[k] {
 			delete(r.known, k)
-			changed = true
+			changed, news = true, true
 		}
 	}
 	r.left = len(due)
@@ -218,13 +236,19 @@ func (r *Reader) Round(ctx context.Context) error {
 		}
 		i.At, i.Asked = now, questions
 		r.mu.Lock()
-		r.known[key(ref.Project, ref.Pipeline)] = i
+		k := key(ref.Project, ref.Pipeline)
+		was, had := r.known[k]
+		news = news || !had || tellsMore(was, i)
+		r.known[k] = i
 		r.left--
 		r.mu.Unlock()
 		changed = true
 	}
 	if ctx.Err() != nil {
 		err = nil
+	}
+	if news {
+		r.rev.Add(1) // once a round, however many answers: every page is made again after it
 	}
 	if changed {
 		if serr := r.save(); err == nil {

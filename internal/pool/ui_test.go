@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -322,5 +324,187 @@ func TestInsightsAndJobNamesFromPushedJobs(t *testing.T) {
 				t.Errorf("%s names %s: %.1500s", what, not, body)
 			}
 		}
+	}
+}
+
+// withJobs is a server with a host that ran jobs of two pipelines, and a GitLab whose name for them the test changes.
+func withJobs(t testing.TB, n int) (srv *Server, name *atomic.Value) {
+	t.Helper()
+	name = &atomic.Value{}
+	name.Store("unit-tests")
+	gl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			fmt.Fprintf(w, `[{"id":1,"name":"%s"},{"id":2,"name":"%s"}]`, name.Load(), name.Load())
+			return
+		}
+		w.Write([]byte(`{"status":"running","ref":"main"}`))
+	}))
+	t.Cleanup(gl.Close)
+	srv = New(t.TempDir(), "s3cret", nil)
+	srv.Now = func() time.Time { return now }
+	srv.FleetPath = filepath.Join(t.TempDir(), "fleet.yaml")
+	if err := os.WriteFile(srv.FleetPath, []byte("gitlab_url: "+gl.URL+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := snapJSON("ci-1", time.Minute, func(s *scan.Snapshot) {
+		for i := range n {
+			s.Jobs = append(s.Jobs, jobs.Job{ID: int64(i + 1), PipelineID: int64(i/20 + 1), ProjectID: 2, Project: "acme/api", Status: "success", RunnerName: "big",
+				DurationS: 30, QueueKnown: true, QueueS: 400, Time: now.Add(-time.Duration(i) * time.Minute)})
+		}
+	})
+	r := httptest.NewRequest("POST", "/api/v1/snapshots", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer s3cret")
+	w := httptest.NewRecorder()
+	if srv.Handler().ServeHTTP(w, r); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	srv.AskGitLab(func() (string, error) { return "gl-s3cret", nil })
+	return srv, name
+}
+
+// The answers that take no question are encoded once per view, and a new view comes with a push, with news from GitLab
+// and with the minute, not sooner.
+func TestPagesAreEncodedOncePerView(t *testing.T) {
+	srv, name := withJobs(t, 2)
+	clock := now
+	srv.Now = func() time.Time { return clock }
+	h := srv.Handler()
+	ask := func(what string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/ui/"+what, nil))
+		if w.Code != 200 || w.Header().Get("Content-Type") != "application/json" || w.Header().Get("Cache-Control") != "no-store" || !json.Valid(w.Body.Bytes()) {
+			t.Fatalf("%s: %d %v %.300s", what, w.Code, w.Header(), w.Body)
+		}
+		return w.Body.String()
+	}
+	pages := map[string]func(*fleetView) *uiPage{
+		"jobs":     func(v *fleetView) *uiPage { return &v.jobsPage },
+		"insights": func(v *fleetView) *uiPage { return &v.insightsPage },
+		"queue":    func(v *fleetView) *uiPage { return &v.queuePage },
+		"caches":   func(v *fleetView) *uiPage { return &v.cachesPage },
+		"hosts":    func(v *fleetView) *uiPage { return &v.hostsPage },
+	}
+	// encoded asks for every page and returns where the bytes of each answer are kept.
+	encoded := func() map[string]*byte {
+		t.Helper()
+		out := map[string]*byte{}
+		for what, page := range pages {
+			body := ask(what)
+			kept := page(srv.current()).body
+			if string(kept) != body {
+				t.Fatalf("%s: the answer is not the one that is kept", what)
+			}
+			out[what] = &kept[0]
+		}
+		return out
+	}
+	was := encoded()
+	compare := func(why string, same bool) {
+		t.Helper()
+		is := encoded()
+		for what := range pages {
+			if (is[what] == was[what]) != same {
+				t.Errorf("%s: %s kept %v, want %v", why, what, !same, same)
+			}
+		}
+		was = is
+	}
+	compare("asked again", true)
+	clock = now.Add(59 * time.Second)
+	compare("within the minute", true)
+	srv.gen.Add(1)
+	compare("a host reported", false)
+	compare("asked again", true)
+
+	hosts := srv.current().hosts
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if body := ask("jobs"); !strings.Contains(body, `"Name":"unit-tests"`) {
+		t.Errorf("GitLab named the jobs, the page does not: %.900s", body)
+	}
+	compare("GitLab said something", false)
+	if srv.current().hosts[0] != hosts[0] {
+		t.Error("news from GitLab changes nothing about a host")
+	}
+	clock = now.Add(time.Minute)
+	compare("the next minute", false)
+	if srv.current().hosts[0] == hosts[0] {
+		t.Error("ages move with the clock")
+	}
+
+	name.Store("renamed-tests")
+	clock = now.Add(2 * time.Minute) // time to ask about a running pipeline again
+	was = encoded()
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"jobs", "insights"} {
+		if body := ask(what); strings.Contains(body, "unit-tests") {
+			t.Errorf("%s still has the old name: %.900s", what, body)
+		}
+	}
+	compare("GitLab said something else", false)
+	if err := srv.GitLab.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	compare("GitLab had nothing new", true)
+}
+
+func TestAPageIsBuiltOnceForACrowdAndAgainAfterAFailure(t *testing.T) {
+	var p uiPage
+	built := 0
+	func() {
+		defer func() { recover() }()
+		p.get(0, func() any { panic("no") })
+	}()
+	if _, err := p.get(0, func() any { return func() {} }); err == nil {
+		t.Error("a function cannot be encoded")
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if b, err := p.get(0, func() any { built++; return 7 }); err != nil || string(b) != "7\n" {
+				t.Errorf("%q %v", b, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if built != 1 {
+		t.Errorf("built %d times", built)
+	}
+	if b, _ := p.get(1, func() any { return 8 }); string(b) != "8\n" {
+		t.Errorf("another revision: %q", b)
+	}
+}
+
+type discard struct{ h http.Header }
+
+func (d discard) Header() http.Header         { return d.h }
+func (d discard) Write(b []byte) (int, error) { return len(b), nil }
+func (d discard) WriteHeader(int)             {}
+
+// "kept" is what every further request costs, "built" the first one after a host reported.
+func BenchmarkUIPages(b *testing.B) {
+	srv, _ := withJobs(b, 5000)
+	h := srv.Handler()
+	for _, what := range []string{"jobs", "insights", "queue", "caches", "hosts"} {
+		req, w := httptest.NewRequest("GET", "/api/v1/ui/"+what, nil), discard{http.Header{}}
+		b.Run(what+"/kept", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				h.ServeHTTP(w, req)
+			}
+		})
+		b.Run(what+"/built", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				srv.gen.Add(1)
+				h.ServeHTTP(w, req)
+			}
+		})
 	}
 }

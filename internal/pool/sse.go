@@ -15,14 +15,16 @@ const (
 )
 
 // stamp changes with everything the pages show that a host or GitLab reported: gen with every snapshot and pulse,
-// waiting with every round of questions about waiting jobs.
+// waiting with every round of questions about waiting jobs, gitlab when a round about pipelines learned something. They
+// are sent apart so that a page asks again only for what they can have changed.
 type stamp struct {
 	gen     uint64
 	waiting int64 // unix milliseconds
+	gitlab  uint64
 }
 
 func (s *Server) stamp() stamp {
-	st := stamp{gen: s.gen.Load()}
+	st := stamp{gen: s.gen.Load(), gitlab: s.GitLab.Rev()}
 	if q, _ := s.GitLab.Waiting(); !q.Heard.IsZero() {
 		st.waiting = q.Heard.UnixMilli()
 	}
@@ -76,7 +78,7 @@ func (e *events) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return rc.Flush() == nil
 	}
 	event := func(name string, st stamp) bool {
-		return send(fmt.Sprintf("event: %s\ndata: {\"gen\":%d,\"waiting\":%d}\n\n", name, st.gen, st.waiting))
+		return send(fmt.Sprintf("event: %s\ndata: {\"gen\":%d,\"waiting\":%d,\"gitlab\":%d}\n\n", name, st.gen, st.waiting, st.gitlab))
 	}
 	last := e.now()
 	if !event("tick", last) {

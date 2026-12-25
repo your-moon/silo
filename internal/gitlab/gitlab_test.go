@@ -205,3 +205,50 @@ func TestAnOlderAnswerIsCompletedLast(t *testing.T) {
 		t.Errorf("asked again: %v %v", err, f.asked[n:])
 	}
 }
+
+// Every page is made again after a new revision, so it must move with news only, and once for a round of it.
+func TestTheRevisionMovesWithNewsOnly(t *testing.T) {
+	say := map[string]string{}
+	for k, v := range answers {
+		say[k] = v
+	}
+	say["7/pipelines/50"] = `{"status":"running","ref":"main","sha":"aaa"}`
+	refs := []Ref{{7, 50, now}, {7, 51, now.Add(-time.Hour)}}
+	r, f := reader(t, say)
+	r.Want = func() []Ref { return refs }
+	clock := now
+	r.Now = func() time.Time { return clock }
+	step := func(what string, want uint64) {
+		t.Helper()
+		n := len(f.asked)
+		clock = clock.Add(2 * time.Minute)
+		if err := r.Round(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(refs) > 0 && len(f.asked) == n {
+			t.Fatalf("%s: nothing was asked", what)
+		}
+		if got := r.Rev(); got != want {
+			t.Errorf("%s: revision %d, want %d", what, got, want)
+		}
+	}
+	if r.Rev() != 0 || (*Reader)(nil).Rev() != 0 {
+		t.Error("nothing is known yet")
+	}
+	step("two pipelines in one round", 1)
+	step("the running one, unchanged", 1)
+	say["7/pipelines/50/jobs"] = `[{"id":1,"name":"test","status":"running"}]`
+	step("a job of it went on", 2)
+	say["7/pipelines/50"] = `{"status":"success","ref":"main","sha":"aaa"}`
+	step("it ended", 3)
+	refs = nil
+	step("both forgotten", 4)
+	step("nothing to forget", 4)
+}
+
+func TestARoundCutShortStillCountsWhatItLearned(t *testing.T) {
+	r, _ := reader(t, map[string]string{"7/pipelines/50": `{"status":"success"}`, "7/pipelines/51": "500"}, Ref{7, 50, now}, Ref{7, 51, now})
+	if err := r.Round(context.Background()); err == nil || r.Rev() != 1 {
+		t.Errorf("%v, revision %d", err, r.Rev())
+	}
+}

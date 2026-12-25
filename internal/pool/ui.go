@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"sync"
 
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/report"
@@ -43,14 +44,53 @@ func (s *Server) registerUI(mux *http.ServeMux) {
 
 // writeUI sends v once it has encoded whole, so a failure is an error and not half a page.
 func writeUI(w http.ResponseWriter, v any) {
+	b, err := encodeUI(v)
+	sendUI(w, b, err)
+}
+
+func encodeUI(v any) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	err := json.NewEncoder(&buf).Encode(v)
+	return buf.Bytes(), err
+}
+
+func sendUI(w http.ResponseWriter, body []byte, err error) {
+	if err != nil {
 		http.Error(w, "encoding failed", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	buf.WriteTo(w)
+	w.Write(body)
+}
+
+// uiPage is one encoded answer of a fleetView. It is not a sync.Once: a build that failed or panicked is tried again.
+type uiPage struct {
+	mu   sync.Mutex // held while building, so a crowd of pages waits for one build
+	rev  uint64
+	body []byte
+}
+
+// get returns the answer, built if there is none yet for rev.
+func (p *uiPage) get(rev uint64, build func() any) ([]byte, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.body != nil && p.rev == rev {
+		return p.body, nil
+	}
+	b, err := encodeUI(build())
+	if err != nil {
+		return nil, err
+	}
+	p.rev, p.body = rev, b
+	return b, nil
+}
+
+// servePage answers from p. Beside the view, the pages show the numbers of CacheStatsFrom, so those are its rev. What
+// has no revision (this server's own cache counters, failed webhooks, a revoked token) is as old as the view at most.
+func (s *Server) servePage(w http.ResponseWriter, p *uiPage, build func() any) {
+	b, err := p.get(s.upstreamRev.Load(), build)
+	sendUI(w, b, err)
 }
 
 // fleetOpts is what the pages show besides the hosts.
@@ -60,8 +100,9 @@ func (s *Server) fleetOpts(v *fleetView) report.FleetOpts {
 		names = append(names, h.Name)
 	}
 	fl, ferr := s.Fleet()
+	caches := s.shownCacheStats()
 	o := report.FleetOpts{GitLab: s.gitlabURL(), ServerVersion: s.Version, Meta: s.meta(names), FleetNotice: ferr, Topo: &v.topo,
-		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: s.Memo.Store.AllStats(), BuildCache: s.buildCacheStats()}
+		Failures: s.Alerts.Failures(), CI: v.ci, Prewarm: s.prewarmConfig(names), Memo: caches.Memo, BuildCache: caches.BuildCache}
 	if fl != nil {
 		o.Pools = fl.RunnerPools()
 		o.Groups = map[string][]string{}
@@ -167,7 +208,7 @@ func (s *Server) uiPipelines(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiQueue(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	writeUI(w, report.QueueView(s.own(v).Only(v.ci), s.Now()))
+	s.servePage(w, &v.queuePage, func() any { return report.QueueView(s.own(v).Only(v.ci), s.Now()) })
 }
 
 // uiWaiting is which jobs no runner has taken yet, as GitLab said a moment ago.
@@ -184,35 +225,41 @@ func (s *Server) uiWaiting(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiJobs(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	opts := s.ownOpts(v, s.own(v))
-	pg := report.JobTimes(s.Now(), opts)
-	pg.NameJobs(opts.CI, s.told, opts.GitLab, s.Now())
-	writeUI(w, pg)
+	s.servePage(w, &v.jobsPage, func() any {
+		opts := s.ownOpts(v, s.own(v))
+		pg := report.JobTimes(s.Now(), opts)
+		pg.NameJobs(opts.CI, s.told, opts.GitLab, s.Now())
+		return pg
+	})
 }
 
 // uiInsights is what the week's CI wasted.
 func (s *Server) uiInsights(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	o := s.own(v)
-	shown := s.shown(v, o)
-	changes := v.changes
-	if o != nil {
-		changes = ci.Changes(shown)
-	}
-	writeUI(w, report.Insights(s.Now(), s.ownOpts(v, o), changes, s.told, o))
+	s.servePage(w, &v.insightsPage, func() any {
+		o := s.own(v)
+		shown := s.shown(v, o)
+		changes := v.changes
+		if o != nil {
+			changes = ci.Changes(shown)
+		}
+		return report.Insights(s.Now(), s.ownOpts(v, o), changes, s.told, o)
+	})
 }
 
 func (s *Server) uiHosts(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	o := s.own(v)
-	opts := s.ownOpts(v, o)
-	opts.CI, opts.Memo = o.Anon(v.ci), s.Memo.Store.AllStats() // the pool's totals stay whole
-	writeUI(w, report.Fleet(ownHosts(o, v.hosts), v.missing, s.Now(), opts))
+	s.servePage(w, &v.hostsPage, func() any {
+		o := s.own(v)
+		opts := s.ownOpts(v, o)
+		opts.CI, opts.Memo = o.Anon(v.ci), s.shownCacheStats().Memo // the pool's totals stay whole
+		return report.Fleet(ownHosts(o, v.hosts), v.missing, s.Now(), opts)
+	})
 }
 
 func (s *Server) uiCaches(w http.ResponseWriter, r *http.Request) {
 	v := s.current()
-	writeUI(w, report.Caches(s.Now(), s.ownOpts(v, s.own(v))))
+	s.servePage(w, &v.cachesPage, func() any { return report.Caches(s.Now(), s.ownOpts(v, s.own(v))) })
 }
 
 func (s *Server) uiHost(w http.ResponseWriter, r *http.Request) {

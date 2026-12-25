@@ -73,6 +73,10 @@ type Server struct {
 
 	GitLab *gitlab.Reader // asks fleet.yaml's gitlab_url about pipelines; nil without a token
 
+	// CacheStatsFrom is the address of the pool server that holds the build cache and the memo records, for a server
+	// that only shows pages. Serve asks it, and its numbers stand in where this server has none. Empty: off.
+	CacheStatsFrom string
+
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]*sync.Mutex // per-host store lock (save + compact)
 	loadLocksMu sync.Mutex
@@ -87,6 +91,8 @@ type Server struct {
 	fleet       fleetState
 	joinFails   ratelimit.Keyed // failed enroll-token checks per client address
 	binSum      binSum
+	upstream    atomic.Pointer[cacheStats] // the last answer of CacheStatsFrom
+	upstreamRev atomic.Uint64              // bumped when that answer changed
 }
 
 func New(data, token string, cfg *config.Config) *Server {
@@ -189,6 +195,7 @@ func (s *Server) Handler() http.Handler {
 		s.BuildCache.Register(mux)
 	}
 	mux.HandleFunc("GET /api/v1/hosts", s.apiHosts)
+	mux.HandleFunc("GET /api/v1/cache-stats", s.apiCacheStats)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	s.registerUI(mux)
@@ -223,6 +230,9 @@ func (s *Server) Serve(ctx context.Context, addrs []string) error {
 	go s.warm()
 	if s.GitLab != nil {
 		go s.GitLab.Run(ctx)
+	}
+	if s.CacheStatsFrom != "" {
+		go s.pollCacheStats(ctx)
 	}
 	srv := &http.Server{
 		Handler:           withDeadlines(s.Handler()),
@@ -496,7 +506,7 @@ func (s *Server) host(name string) (*insight.Host, error) {
 }
 
 // fleetView is everything the fleet page and the alert rounds need, computed once per change: a push, a new
-// fleet.yaml, or ten seconds of the server's clock (ages and staleness move with it).
+// fleet.yaml, news from GitLab, or a minute of the server's clock (ages and staleness move with it).
 type fleetView struct {
 	key     viewKey
 	hosts   []*insight.Host
@@ -508,6 +518,9 @@ type fleetView struct {
 	pipelines []ci.Pipeline // of the last ci.Window, newest first: built when first asked for
 	changes   []ci.Change   // the same, put together by merge request or commit
 	activity  []ci.ActivityHour
+
+	// The answers that take no question, encoded when first asked for.
+	jobsPage, insightsPage, queuePage, cachesPage, hostsPage uiPage
 }
 
 type jobsEntry struct {
@@ -543,32 +556,43 @@ func (s *Server) jobsOf(host string) []jobs.Job {
 }
 
 type viewKey struct {
-	gen    uint64
-	fl     *fleet.Fleet
-	ferr   string
-	bucket int64
+	gen       uint64
+	fl        *fleet.Fleet
+	ferr      string
+	gitlabRev uint64
+	bucket    int64
+}
+
+const viewEvery = 60 // seconds of the server's clock a view is good for when nothing else changes
+
+func (s *Server) viewKey() viewKey {
+	fl, ferr := s.Fleet()
+	return viewKey{s.gen.Load(), fl, ferr, s.GitLab.Rev(), s.Now().Unix() / viewEvery}
+}
+
+// cachedView is the last view, whether or not it is still good.
+func (s *Server) cachedView() *fleetView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.view
 }
 
 func (s *Server) current() *fleetView {
-	fl, ferr := s.Fleet()
-	key := viewKey{s.gen.Load(), fl, ferr, s.Now().Unix() / 10}
-	s.mu.Lock()
-	v := s.view
-	s.mu.Unlock()
-	if v != nil && v.key == key {
+	if v := s.cachedView(); v != nil && v.key == s.viewKey() {
 		return v
 	}
 	s.viewMu.Lock()
 	defer s.viewMu.Unlock()
-	fl, ferr = s.Fleet()
-	key = viewKey{s.gen.Load(), fl, ferr, s.Now().Unix() / 10}
-	s.mu.Lock()
-	v = s.view
-	s.mu.Unlock()
-	if v != nil && v.key == key {
+	old, key := s.cachedView(), s.viewKey()
+	if old != nil && old.key == key {
+		return old
+	}
+	v := &fleetView{key: key}
+	if old != nil && old.key.sameHosts(key) { // only GitLab said something: that is no reason to plan every disk again
+		v.hosts, v.missing, v.topo, v.ci = old.hosts, old.missing, old.topo, old.ci
+		s.setView(v)
 		return v
 	}
-	v = &fleetView{key: key}
 	in := s.hostsIn() // every host read once; a host with no readable snapshot is missing
 	have := map[string]bool{}
 	for _, h := range in {
@@ -590,10 +614,20 @@ func (s *Server) current() *fleetView {
 		v.ci = append(v.ci, s.ciData(n, l.Cur))
 	}
 	v.topo = s.topology(in)
+	s.setView(v)
+	return v
+}
+
+func (s *Server) setView(v *fleetView) {
 	s.mu.Lock()
 	s.view = v
 	s.mu.Unlock()
-	return v
+}
+
+// sameHosts says two keys differ in nothing but what GitLab told.
+func (k viewKey) sameHosts(other viewKey) bool {
+	k.gitlabRev = other.gitlabRev
+	return k == other
 }
 
 func (s *Server) all() (hosts []*insight.Host, missing []string) {

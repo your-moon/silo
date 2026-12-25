@@ -1,6 +1,6 @@
 import { createEffect, createSignal, on, onCleanup } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { due, EVERY, stream } from "./stream";
+import { due, EVERY, stream, type Topic, watches } from "./stream";
 
 const news = stream(typeof EventSource === "undefined" ? undefined : () => new EventSource("/api/v1/ui/events"), () => document.hidden);
 document.addEventListener("visibilitychange", news.sync);
@@ -8,11 +8,11 @@ document.addEventListener("visibilitychange", news.sync);
 const seen = new Map<string, unknown>(); // the last answer of every address, so going back shows it at once
 
 /**
- * The live answer of an address: read again, while the page is visible, when the server says that something changed, and
- * every 15 s when it cannot say so. New data is merged into the old, so only what changed is redrawn; scroll, focus and
+ * The live answer of an address: read again, while the page is visible, when the server says that one of the topics it
+ * watches changed, and every 15 s when it cannot say so. New data is merged into the old, so only what changed is redrawn; scroll, focus and
  * open rows stay. On an error the last answer stays, with the error. An empty address asks nothing.
  */
-export function live<T extends object>(url: () => string, key = "ID") {
+export function live<T extends object>(url: () => string, key = "ID", watch: readonly Topic[] = watches(url())) {
   const [store, set] = createStore<{ v?: T }>({});
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(true); // showing nothing yet, or the answer to another question
@@ -55,7 +55,7 @@ export function live<T extends object>(url: () => string, key = "ID") {
   );
   const again = () => document.hidden || !url() || void load(url());
   // An answer on its way is waited for: starting over with every change would never finish one on a busy pool.
-  const off = news.on(() => (ctl ? (missed = true) : again()));
+  const off = news.on(() => (ctl ? (missed = true) : again()), watch);
   const timer = setInterval(() => due(news.up(), !!error(), Date.now() - stamp()) && again(), EVERY);
   document.addEventListener("visibilitychange", again);
   onCleanup(() => {
