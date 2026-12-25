@@ -63,3 +63,42 @@ func TestLoadEmptyStore(t *testing.T) {
 		t.Fatal("empty store must error")
 	}
 }
+
+func TestLoadedAppendMatchesRead(t *testing.T) {
+	st := state.Store{Dir: t.TempDir()}
+	for h := 8 * 24; h >= 1; h -= 6 {
+		d := float64(8*24-h) / 24
+		if err := st.Save(snapAtBytes(time.Duration(h)*time.Hour, int64((40+d)*(1<<30)), int64((10+d)*(1<<30)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := Read(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextSnap := snapAtBytes(0, 49<<30, 19<<30)
+	if err := st.Save(nextSnap); err != nil {
+		t.Fatal(err)
+	}
+	inc, ok := base.Append(nextSnap, st.Newest())
+	if !ok {
+		t.Fatal("Append returned false for live newer snapshot")
+	}
+	full, err := Read(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inc.Newest.Equal(full.Newest) || !inc.Cur.Time.Equal(full.Cur.Time) || !inc.Prev.Time.Equal(full.Prev.Time) {
+		t.Fatalf("timestamps mismatch: inc=(%v,%v,%v) full=(%v,%v,%v)", inc.Newest, inc.Cur.Time, inc.Prev.Time, full.Newest, full.Cur.Time, full.Prev.Time)
+	}
+	if len(inc.DiskPts["/"]) != len(full.DiskPts["/"]) || len(inc.OwnerPts["team-b"]) != len(full.OwnerPts["team-b"]) {
+		t.Fatalf("series len mismatch: inc=(%d,%d) full=(%d,%d)", len(inc.DiskPts["/"]), len(inc.OwnerPts["team-b"]), len(full.DiskPts["/"]), len(full.OwnerPts["team-b"]))
+	}
+	// Replayed or out-of-order snapshots must fall back to Read.
+	replayed := *nextSnap
+	replayed.Time = nextSnap.Time.Add(time.Minute)
+	replayed.Replayed = true
+	if _, ok := inc.Append(&replayed, replayed.Time); ok {
+		t.Error("Append must refuse replayed snapshots")
+	}
+}

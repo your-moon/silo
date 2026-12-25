@@ -62,6 +62,68 @@ func (l *Loaded) Host(cfg *config.Config, now time.Time, target float64) *Host {
 	return l.HostWith(cfg, now, target, nil)
 }
 
+// maxWeekDrift is how far past 7 days the cached week baseline may drift before Append asks for a full Read.
+const maxWeekDrift = 6 * time.Hour
+
+// Append returns a new immutable Loaded incorporating one live snapshot newer than l.Newest without re-reading
+// the store from disk. It returns (nil, false) whenever a full Read is needed (out-of-order/replayed snapshot,
+// or the 7-day baseline needs re-selecting).
+func (l *Loaded) Append(snap *scan.Snapshot, newest time.Time) (*Loaded, bool) {
+	if l == nil || l.Cur == nil || snap == nil || snap.Replayed || newest.IsZero() {
+		return nil, false
+	}
+	if !newest.After(l.Newest) || !snap.Time.After(l.Cur.Time) {
+		return nil, false
+	}
+	cutoff := newest.Add(-state.HistoryWindow)
+	if l.Week == nil {
+		// Once history crosses MinWeekBaseline, fall back to Read once so Week is picked accurately.
+		for _, pts := range l.DiskPts {
+			if len(pts) > 0 && newest.Sub(pts[0].T) >= state.MinWeekBaseline {
+				return nil, false
+			}
+		}
+	} else if newest.Sub(l.Week.Time) > 7*forecast.Day+maxWeekDrift {
+		return nil, false
+	}
+	trim := func(pts []forecast.Point) []forecast.Point {
+		i := 0
+		for i < len(pts) && pts[i].T.Before(cutoff) {
+			i++
+		}
+		out := make([]forecast.Point, len(pts)-i, len(pts)-i+1)
+		copy(out, pts[i:])
+		return out
+	}
+	diskPts := make(map[string][]forecast.Point, len(l.DiskPts)+len(snap.Disks))
+	for m, pts := range l.DiskPts {
+		if t := trim(pts); len(t) > 0 {
+			diskPts[m] = t
+		}
+	}
+	for _, d := range snap.Disks {
+		diskPts[d.Mount] = append(diskPts[d.Mount], forecast.Point{T: snap.Time, V: d.Used})
+	}
+	ownerPts := make(map[string][]forecast.Point, len(l.OwnerPts))
+	for o, pts := range l.OwnerPts {
+		if t := trim(pts); len(t) > 0 {
+			ownerPts[o] = t
+		}
+	}
+	for o, n := range budget.FreshTotals(snap) {
+		ownerPts[o] = append(ownerPts[o], forecast.Point{T: snap.Time, V: n})
+	}
+	return &Loaded{
+		Newest:   newest,
+		Cur:      snap,
+		Prev:     l.Cur,
+		Week:     l.Week,
+		DiskPts:  diskPts,
+		OwnerPts: ownerPts,
+		Skipped:  l.Skipped,
+	}, true
+}
+
 // HostWith is Host for a host whose disks back guest disk files: growth (by mount) is what the guests may still take.
 func (l *Loaded) HostWith(cfg *config.Config, now time.Time, target float64, growth map[string]topo.GrowthInfo) *Host {
 	h := ComputeWith(l.Cur, l.Prev, l.Week, l.DiskPts, l.OwnerPts, cfg, now, target, growth)

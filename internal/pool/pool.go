@@ -75,6 +75,9 @@ type Server struct {
 
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]*sync.Mutex // per-host store lock (save + compact)
+	loadLocksMu sync.Mutex
+	loadLocks   map[string]*sync.Mutex // per-host load singleflight so concurrent requests never stampede Read
+	viewMu      sync.Mutex             // singleflight for fleetView rebuilds
 	mu          sync.Mutex
 	psi         map[string]topo.Sample // each host's own I/O pressure as it last reported it with a config fetch
 	cache       map[string]*loadedEntry
@@ -322,16 +325,18 @@ func (s *Server) postSnapshot(w http.ResponseWriter, r *http.Request) {
 		err = st.Save(&snap)
 	}
 	var pruned int
+	var newest time.Time
 	if err == nil {
 		res := st.Compact(s.Now(), s.Keep)
 		pruned = res.Removed
+		newest = st.Newest()
 	}
 	unlock()
 	if err != nil {
 		http.Error(w, "store failed", http.StatusInternalServerError)
 		return
 	}
-	s.invalidate(snap.Host)
+	s.recordSnapshot(snap.Host, &snap, newest)
 	s.Alerts.Kick()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -408,18 +413,60 @@ func (s *Server) invalidate(host string) {
 	s.gen.Add(1)
 }
 
+// recordSnapshot updates the cached host history incrementally when possible so a live push costs O(1)
+// instead of re-decompressing hundreds of historical snapshots from disk.
+func (s *Server) recordSnapshot(host string, snap *scan.Snapshot, newest time.Time) {
+	s.mu.Lock()
+	e := s.cache[host]
+	if e != nil {
+		if next, ok := e.l.Append(snap, newest); ok {
+			s.cache[host] = &loadedEntry{next, time.Now()}
+			s.mu.Unlock()
+			s.gen.Add(1)
+			return
+		}
+		delete(s.cache, host)
+	}
+	s.mu.Unlock()
+	s.gen.Add(1)
+}
+
+func (s *Server) lockLoad(name string) func() {
+	s.loadLocksMu.Lock()
+	if s.loadLocks == nil {
+		s.loadLocks = map[string]*sync.Mutex{}
+	}
+	mu := s.loadLocks[name]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.loadLocks[name] = mu
+	}
+	s.loadLocksMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 // loaded returns the stored snapshots of one host, re-reading the store only when a newer snapshot arrived.
+// A per-host lock prevents concurrent requests from stampeding insight.Read on a cold cache.
 func (s *Server) loaded(name string) (*insight.Loaded, error) {
 	if !ValidHost(name) {
 		return nil, os.ErrNotExist
 	}
-	st := state.Store{Dir: filepath.Join(s.Data, name)}
 	s.mu.Lock()
 	e := s.cache[name]
 	s.mu.Unlock()
 	if e != nil && time.Since(e.checked) < recheck {
 		return e.l, nil
 	}
+	unlock := s.lockLoad(name)
+	defer unlock()
+	s.mu.Lock()
+	e = s.cache[name]
+	s.mu.Unlock()
+	if e != nil && time.Since(e.checked) < recheck {
+		return e.l, nil
+	}
+	st := state.Store{Dir: filepath.Join(s.Data, name)}
 	newest := st.Newest()
 	if newest.IsZero() {
 		return nil, os.ErrNotExist
@@ -507,6 +554,16 @@ func (s *Server) current() *fleetView {
 	key := viewKey{s.gen.Load(), fl, ferr, s.Now().Unix() / 10}
 	s.mu.Lock()
 	v := s.view
+	s.mu.Unlock()
+	if v != nil && v.key == key {
+		return v
+	}
+	s.viewMu.Lock()
+	defer s.viewMu.Unlock()
+	fl, ferr = s.Fleet()
+	key = viewKey{s.gen.Load(), fl, ferr, s.Now().Unix() / 10}
+	s.mu.Lock()
+	v = s.view
 	s.mu.Unlock()
 	if v != nil && v.key == key {
 		return v
@@ -659,8 +716,15 @@ func (s *Server) apiHosts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	ages := map[string]int64{} // since the server received each host's newest snapshot
 	for _, n := range s.hostNames() {
-		if l, err := s.loaded(n); err == nil {
-			ages[n] = int64(s.Now().Sub(l.Cur.SeenAt()).Seconds())
+		s.mu.Lock()
+		e := s.cache[n]
+		s.mu.Unlock()
+		if e != nil && e.l != nil && e.l.Cur != nil {
+			ages[n] = int64(s.Now().Sub(e.l.Cur.SeenAt()).Seconds())
+			continue
+		}
+		if t := (state.Store{Dir: filepath.Join(s.Data, n)}).Newest(); !t.IsZero() {
+			ages[n] = int64(s.Now().Sub(t).Seconds())
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
