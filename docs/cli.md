@@ -230,7 +230,7 @@ use the pool's remote build cache. See [build-cache.md](build-cache.md).
 
 ### `silo gocacheprog`
 
-Go 1.24+ `GOCACHEPROG` helper backed by the pool server's remote build cache (`/go/cache/<key>`). Stores an L1
+Go 1.24+ `GOCACHEPROG` helper backed by the pool server's remote build cache (`/go/cache/`). Stores an L1
 copy locally in `--dir` and fetches/uploads misses asynchronously against `--server` using `$CI_JOB_TOKEN` (fails
 open to local compilation if the server is unreachable). See [build-cache.md](build-cache.md).
 
@@ -239,6 +239,33 @@ open to local compilation if the server is unreachable). See [build-cache.md](bu
 | `--dir DIR` | `$SILO_GO_CACHE_DIR`, else `$GOCACHE/silo-prog` or temp dir | Local L1 cache directory. |
 | `--server URL` | `$SILO_URL` | Pool server URL (empty: local L1 only). |
 | `--read-only` | `$SILO_GO_CACHE_READONLY` | Fetch remote hits without uploading new entries (for untrusted branches). |
+
+### `silo hook`
+
+Turns the pool server's caches on for every job of a runner, without a change to any project. See
+[build-cache.md](build-cache.md#every-job-of-a-runner-silo-hook). Both commands always exit 0: a job never fails
+because of its cache. Stdout has only `export` lines; diagnostics are JSON lines on stderr and never hold the token.
+
+`silo hook env` is for the runner's `pre_build_script`: `eval "$(/usr/local/bin/silo hook env)"`. It looks at the files
+in the root of the work tree and prints the variables that point each tool it finds at the pool server. It prints
+nothing without a server URL or a token, and it leaves a tool alone that the job has configured itself.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--dir DIR` | `$CI_PROJECT_DIR`, else `.` | The job's work tree. |
+| `--server URL` | `$SILO_URL` | Pool server URL. |
+| `--token TOKEN` | `$CI_JOB_TOKEN` | Job token, for sccache and Turborepo; Go and Gradle always read `$CI_JOB_TOKEN`. The default is printed as `"${CI_JOB_TOKEN}"`, never as its value; another token is printed as it is. |
+| `--silo-bin PATH` | this executable | The `silo` the job runs as its `GOCACHEPROG`. One that does not exist is not exported, as Go would stop the build. |
+| `--gradle-ro-cache DIR` | `/var/lib/silo/gradle-ro/current` if present | Read-only Gradle dependency cache, exported as `GRADLE_RO_DEP_CACHE` when the directory exists. |
+| `--go-cache-dir DIR` | none | Sets `SILO_GO_CACHE_DIR`, the local cache directory of `silo gocacheprog`. |
+| `--read-only` | off | Sets `SILO_GO_CACHE_READONLY=1`: read the Go cache without uploading. The other tools still upload. |
+
+`silo hook post-build` is for `post_build_script`: it drops the [`silo db`](db.md) leases of `$CI_JOB_ID`, and does
+nothing on a host without the engine.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--socket PATH` | `$SILO_DB_SOCKET`, else `/run/silo/db.sock` | The `silo db` daemon's socket. |
 
 ### `silo wait-io`
 

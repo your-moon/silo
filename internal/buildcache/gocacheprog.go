@@ -12,14 +12,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // GoCacheProgOpts configures the Go GOCACHEPROG helper (silo gocacheprog).
 // Every object is stored in Dir (the local L1 cache); when Server and Token are set, misses check
-// <Server>/go/cache/<key> and puts upload asynchronously unless ReadOnly is true. All remote errors
+// <Server>/go/cache/ and puts upload asynchronously unless ReadOnly is true. All remote errors
 // fail open so a Go build never fails when the pool server is unreachable.
 type GoCacheProgOpts struct {
 	Dir       string
@@ -178,6 +180,8 @@ type goCacheProg struct {
 	upWG    sync.WaitGroup
 	upOnce  sync.Once
 
+	oldServer atomic.Bool // the server has no /go/cache/action/: ask for action and output one after the other
+
 	upMu     sync.Mutex
 	uploaded map[string]bool // output hex IDs already confirmed on server in this process
 }
@@ -289,30 +293,82 @@ func (p *goCacheProg) localGet(id int64, aidHex string) (progResponse, bool) {
 	}, true
 }
 
+// remoteGet asks the server for the action and its output in one request, or in two when the server is too old
+// to have that endpoint.
 func (p *goCacheProg) remoteGet(ctx context.Context, id int64, aidHex string) (progResponse, bool) {
+	if !p.oldServer.Load() {
+		resp, ok, old := p.remoteGetAction(ctx, id, aidHex)
+		if !old {
+			return resp, ok
+		}
+		p.oldServer.Store(true)
+	}
 	raw, ok := p.httpGetBytes(ctx, aidHex+".a")
 	if !ok {
 		return progResponse{}, false
 	}
 	var meta goActionMeta
-	if err := json.Unmarshal(raw, &meta); err != nil || len(meta.OutputID) < 4 {
+	if err := json.Unmarshal(raw, &meta); err != nil {
 		return progResponse{}, false
 	}
+	return p.finishGet(id, aidHex, meta, func(dst string) bool {
+		return p.httpGetFile(ctx, meta.OutputID+".o", dst, meta.Size)
+	})
+}
+
+// remoteGetAction is the single request. old is set when the server does not know the endpoint: a 404 without
+// the miss header. Any other failure is a miss, asking again would only cost the build more time.
+func (p *goCacheProg) remoteGetAction(ctx context.Context, id int64, aidHex string) (_ progResponse, ok, old bool) {
+	req, err := p.newReq(ctx, http.MethodGet, "action/"+aidHex, nil)
+	if err != nil {
+		return progResponse{}, false, false
+	}
+	resp, err := p.opts.Client.Do(req)
+	if err != nil {
+		return progResponse{}, false, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+		return progResponse{}, false, resp.StatusCode == http.StatusNotFound && resp.Header.Get(hdrActionMiss) == ""
+	}
+	meta := goActionMeta{OutputID: resp.Header.Get(hdrOutputID)}
+	if meta.Size, err = strconv.ParseInt(resp.Header.Get(hdrOutputSize), 10, 64); err != nil || meta.Size < 0 {
+		return progResponse{}, false, false
+	}
+	if meta.Time, err = time.Parse(time.RFC3339Nano, resp.Header.Get(hdrOutputTime)); err != nil {
+		return progResponse{}, false, false
+	}
+	fetched := false
+	out, ok := p.finishGet(id, aidHex, meta, func(dst string) bool {
+		fetched = true
+		return saveBody(resp.Body, dst, meta.Size)
+	})
+	if !fetched { // the output was here already: a short rest is read so that the connection can be used again
+		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
+	}
+	return out, ok, false
+}
+
+// drainLimit is how much of an unwanted body is read to keep its connection, rather than opening a new one.
+const drainLimit = 256 << 10
+
+// finishGet makes the action the server told about a local one: fetch gets its output unless it is here already.
+func (p *goCacheProg) finishGet(id int64, aidHex string, meta goActionMeta, fetch func(dst string) bool) (progResponse, bool) {
 	oid, err := hex.DecodeString(meta.OutputID)
+	if err != nil || len(oid) < 2 {
+		return progResponse{}, false
+	}
+	raw, err := json.Marshal(meta)
 	if err != nil {
 		return progResponse{}, false
 	}
 	op := p.outputPath(meta.OutputID)
-	needBlob := true
 	if fi, err := os.Stat(op); err == nil && fi.Mode().IsRegular() && fi.Size() == meta.Size {
-		needBlob = false
 		now := p.opts.Now()
 		_ = os.Chtimes(op, now, now)
-	}
-	if needBlob {
-		if !p.httpGetFile(ctx, meta.OutputID+".o", op, meta.Size) {
-			return progResponse{}, false
-		}
+	} else if !fetch(op) {
+		return progResponse{}, false
 	}
 	_ = writeFileAtomic(p.actionPath(aidHex), raw)
 	p.markUploaded(meta.OutputID)
@@ -447,6 +503,11 @@ func (p *goCacheProg) httpGetFile(ctx context.Context, key, dst string, wantSize
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
+	return saveBody(resp.Body, dst, wantSize)
+}
+
+// saveBody writes body to dst, whole or not at all; a body of another size than wantSize is refused.
+func saveBody(body io.Reader, dst string, wantSize int64) bool {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false
@@ -457,11 +518,11 @@ func (p *goCacheProg) httpGetFile(ctx context.Context, key, dst string, wantSize
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	n, err := io.Copy(tmp, resp.Body)
+	n, err := io.Copy(tmp, body)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil || (wantSize >= 0 && n != wantSize) {
+	if err != nil || n != wantSize {
 		return false
 	}
 	return os.Rename(tmpPath, dst) == nil

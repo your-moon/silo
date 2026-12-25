@@ -1,10 +1,7 @@
 package buildcache
 
 import (
-	"errors"
-	"io"
 	"net/http"
-	"strconv"
 
 	"github.com/your-moon/silo/internal/memo"
 )
@@ -23,72 +20,13 @@ func NewService(dir string, maxEntry int64, v *memo.Verifier) *Service {
 	return &Service{Store: NewStore(dir, maxEntry), V: v}
 }
 
-// Register adds the protocol adapters (Gradle HTTP build cache and Go GOCACHEPROG HTTP cache).
+// Register adds the protocol adapters.
 func (s *Service) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /gradle/cache/{key}", s.gradleGet)
-	mux.HandleFunc("HEAD /gradle/cache/{key}", s.gradleGet)
-	mux.HandleFunc("PUT /gradle/cache/{key}", s.gradlePut)
-	mux.HandleFunc("GET /go/cache/{key}", s.goGet)
-	mux.HandleFunc("HEAD /go/cache/{key}", s.goGet)
-	mux.HandleFunc("PUT /go/cache/{key}", s.goPut)
-}
-
-// who verifies the job whose token is the Basic-auth password (the user name is anything).
-func (s *Service) who(r *http.Request) (memo.Project, error) {
-	_, token, _ := r.BasicAuth()
-	return s.V.Verify(memo.WithClient(r.Context(), memo.ClientAddr(r)), token)
-}
-
-// gradleGet fails open: a caller that cannot be identified, a bad key and a store error are all a miss (404),
-// so Gradle just builds.
-func (s *Service) gradleGet(w http.ResponseWriter, r *http.Request) {
-	p, err := s.who(r)
-	if err != nil {
-		s.Store.Miss(GradleProto)
-		http.Error(w, "miss", http.StatusNotFound)
-		return
-	}
-	key := r.PathValue("key")
-	if r.Method == http.MethodHead {
-		n, err := s.Store.StatFirst(p.ReadIdents(), GradleProto, key)
-		if err != nil {
-			http.Error(w, "miss", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
-		return
-	}
-	f, n, err := s.Store.OpenFirst(p.ReadIdents(), GradleProto, key)
-	if err != nil {
-		http.Error(w, "miss", http.StatusNotFound)
-		return
-	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "application/vnd.gradle.build-cache-artifact.v1")
-	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
-	io.Copy(w, f)
-}
-
-// gradlePut never drops an entry silently: every failure is a 4xx or 5xx, which Gradle logs and builds on.
-func (s *Service) gradlePut(w http.ResponseWriter, r *http.Request) {
-	p, err := s.who(r)
-	switch {
-	case memo.IsInvalid(err):
-		w.Header().Set("WWW-Authenticate", `Basic realm="silo"`)
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	switch err := s.Store.Put(p.WriteIdent(), GradleProto, r.PathValue("key"), r.Body, r.ContentLength); {
-	case err == nil:
-		w.WriteHeader(http.StatusCreated)
-	case errors.Is(err, ErrTooLarge):
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-	case errors.Is(err, ErrBadName):
-		http.Error(w, err.Error(), http.StatusBadRequest)
-	default:
-		http.Error(w, "store failed", http.StatusInternalServerError)
-	}
+	key := func(r *http.Request) string { return r.PathValue("key") }
+	s.route(mux, "/gradle/cache/{key}", GradleProto, "application/vnd.gradle.build-cache-artifact.v1", key)
+	s.route(mux, "/go/cache/{key}", GoProto, octetStream, key)
+	mux.HandleFunc("GET /go/cache/action/{aid}", s.goAction)
+	s.registerTurbo(mux)
+	s.registerSccache(mux)
+	s.registerCAS(mux)
 }

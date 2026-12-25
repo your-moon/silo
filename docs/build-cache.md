@@ -1,5 +1,9 @@
 # Build cache and Gradle
 
+The pool server has one build cache for Gradle, [Go](#go-gocacheprog), [Turborepo](#turborepo),
+[Rust and C++ through sccache](#rust-and-c-sccache) and [Bazel or anything that speaks HTTP](#bazel-and-plain-http).
+[`silo hook`](#every-job-of-a-runner-silo-hook) turns it on for every job of a runner.
+
 Gradle forbids sharing a `GRADLE_USER_HOME` between machines (its cross-process locks talk to the lock owner over
 localhost), so unlike a Go cache there is no shared directory. Silo gives Gradle the three things Gradle does
 support. Each is generic: one config line or one CI line, nothing per project.
@@ -32,8 +36,15 @@ never touched. A home that a running container has bind-mounted is in use and is
 
 The pool server stores build outputs, so a job on any runner takes them instead of running the task. The store is
 generic (`internal/buildcache`: a namespace per project, temp file plus rename, an entry size cap, mtime touched on
-a hit, counters per protocol). Gradle's HTTP build cache protocol is a thin adapter over it
-(`GET|HEAD|PUT /gradle/cache/<key>`); other protocols can be added the same way.
+a hit, counters per protocol). Each tool's protocol is a thin adapter over it:
+
+| tool | routes | stored as |
+| --- | --- | --- |
+| Gradle | `GET\|HEAD\|PUT /gradle/cache/<key>` | `gradle` |
+| Go | `GET\|HEAD\|PUT /go/cache/<key>`, `GET /go/cache/action/<action id>` | `go` |
+| Turborepo | `GET\|HEAD\|PUT /v8/artifacts/<hash>`, `GET /v8/artifacts/status` | `turbo` |
+| sccache | `GET\|HEAD\|PUT\|MKCOL\|PROPFIND /sccache/<path>` | `sccache` |
+| Bazel, plain HTTP | `GET\|HEAD\|PUT /cas/<key>` and `/ac/<key>` | `cas` |
 
 Server side, in the `silo.yaml` that `silo serve --config` reads (and in the host's `fleet.yaml` entry, so the
 host's own scan keeps the same item):
@@ -46,16 +57,24 @@ build_cache: {dir: /var/lib/silo/pool/buildcache, max_entry: 100MiB}
 `evict: files` job cache (weight 4), so the normal plan frees it, oldest used first, when the disk is short.
 `fleet.yaml` needs `gitlab_url`, as for `silo memo`.
 
-Authentication is the job token as the Basic-auth password (the user name is anything). The server verifies it like
+Authentication is the job token, in whichever place the tool can put it: the Basic-auth password (the user name is
+anything), `Authorization: Bearer` or a `JOB-TOKEN` header. The server verifies it like
 the memo does: `GET <gitlab_url>/api/v4/job`, the job must be running, identity `p<project id>`, a verified token
-cached for an hour. Entries are stored under `<dir>/p<id>/gradle/<key[:2]>/<key>`; a project never sees another's.
+cached for an hour. Entries are stored under `<dir>/p<id>/<protocol>/<key[:2]>/<key>`; a project never sees another's.
 When GitLab reports a job's branch and the project's default branch, non-default branches and merge-request
 pipelines write to `<dir>/p<id>_branch/...` while still falling back to `<dir>/p<id>/...` on reads, so an untrusted
 branch benefits from warm default-branch caches without being able to poison them.
-A read that cannot be answered for any reason (bad token, GitLab down, store error) is a 404, so Gradle builds. A
+A read that cannot be answered for any reason (bad token, GitLab down, store error) is a 404, so the tool builds. A
 write is never dropped silently: 401 for a refused token, 413 over the entry cap, 503 when GitLab cannot be asked,
-500 for a store error; Gradle logs it and keeps building. The pool page has a "Build cache" section with one row
+500 for a store error; the tool logs it and keeps building. The pool page has a "Build cache" section with one row
 per protocol: entries and size on disk, hits, misses, hit rate and stores since the server started.
+
+**Compression.** An entry of 1 KiB or more is stored gzip-compressed when that makes it smaller; one that is
+compressed already (most Gradle, Turborepo and sccache entries) is stored as it is. It stays one file, which starts
+with `SILOGZ1\0` and the uncompressed size, so eviction and the sizes on the page work with what is really on disk. A
+client that accepts gzip gets the stored bytes, without compressing again; for any other the server decompresses.
+`max_entry` is on the uncompressed size. Entries stored by an older server stay valid. An older server does not know
+the format: after a downgrade, empty the cache directory.
 
 Adoption, once per runner or image: `silo gradle init [GRADLE_USER_HOME]` writes `init.d/silo.gradle.kts`
 (idempotent). In a job pass the variables the script reads:
@@ -89,11 +108,82 @@ docker run --rm -v /usr/local/bin/silo:/usr/local/bin/silo:ro \
   golang:1.25 go test ./...
 ```
 
-Local hits stay on disk (sub-millisecond); misses pull from the pool server over pooled HTTP connections with
-transparent gzip wire compression for blobs of 1 KiB or larger so runners share one Go build and test cache without
-NFS/virtiofs. Non-default branches and merge-request pipelines are automatically isolated to `p<id>_branch` on write
+Local hits stay on disk (sub-millisecond); misses pull from the pool server over pooled HTTP connections, gzip on
+the wire, so runners share one Go build and test cache without NFS/virtiofs. A lookup is one request: `GET
+/go/cache/action/<action id>` answers with the output itself and, in `X-Silo-Output-ID`, `X-Silo-Output-Size` and
+`X-Silo-Output-Time`, what the action says about it. A miss is a 404 with `X-Silo-Action-Miss: 1`; from a 404 without
+it the helper learns that the server is older and asks for action and output one after the other. Non-default branches
+and merge-request pipelines are automatically isolated to `p<id>_branch` on write
 while reading through from `p<id>`; you can also set `--read-only` (or `SILO_GO_CACHE_READONLY=1`) to skip remote
 uploads altogether. All remote failures fail open to local compilation.
+
+### Turborepo
+
+```sh
+export TURBO_API="$SILO_URL" TURBO_TEAM=silo TURBO_TOKEN="$CI_JOB_TOKEN"
+turbo run build
+```
+
+`TURBO_TEAM` can be anything but must be set; the job token decides the project. Signed artifacts
+(`remoteCache.signature` in `turbo.json`) do not work: the server does not keep the signature (`x-artifact-tag`), so
+Turborepo refuses what it gets back. Nx's own remote cache client uses another API (`/v1/cache/<hash>`), which the
+server does not have; only an Nx task runner that speaks Turborepo's API can use this one.
+
+### Rust and C++ (sccache)
+
+```sh
+export SCCACHE_WEBDAV_ENDPOINT="$SILO_URL/sccache" SCCACHE_WEBDAV_USERNAME=silo SCCACHE_WEBDAV_PASSWORD="$CI_JOB_TOKEN"
+export RUSTC_WRAPPER=sccache
+cargo build
+```
+
+This is as much WebDAV as sccache uses, not a file share. The path of an entry becomes its key, with `_` for `/`.
+sccache does not start when it cannot reach its storage, and then the build fails: this is the one cache here that
+does not fail open by itself. `silo hook env` asks the server first and leaves sccache alone when it does not answer.
+sccache's server keeps the token it was started with, so on a shell executor run `sccache --stop-server` at the end of
+a job.
+
+### Bazel and plain HTTP
+
+```sh
+bazel build --remote_cache="http://silo:$CI_JOB_TOKEN@silo.example.com:4180" //...
+curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" -T out.tar "$SILO_URL/cas/$(sha256sum out.tar | cut -d' ' -f1)"
+```
+
+`/cas/` is for blobs by content hash, `/ac/` for action results; the two do not share keys. A key has 1 to about 120
+letters, digits, `.`, `_` and `-`. The server does not check a blob against its hash; Bazel does.
+
+## Every job of a runner: `silo hook`
+
+One change to the runner's `config.toml` turns the cache on for all of its jobs, with nothing to do in any project:
+
+```toml
+[[runners]]
+  environment = ["SILO_URL=http://silo.example.com:4180"]
+  pre_build_script = 'eval "$(/usr/local/bin/silo hook env)"'
+  post_build_script = "/usr/local/bin/silo hook post-build || true"
+  [runners.docker]
+    volumes = ["/usr/local/bin/silo:/usr/local/bin/silo:ro", "/var/lib/silo/gradle-ro:/var/lib/silo/gradle-ro:ro", "/cache"]
+```
+
+The scripts run inside the job's container, so the binary has to be mounted there (the release binaries are static).
+Keep the quotes around `$(...)`. An image without the binary only logs that it was not found.
+
+`silo hook env` looks at the root of the work tree:
+
+| file | what it does |
+| --- | --- |
+| `go.mod` | exports `GOCACHEPROG` |
+| `build.gradle`, `settings.gradle` (also `.kts`) | writes the init script into `$GRADLE_USER_HOME` when that is set; exports `GRADLE_RO_DEP_CACHE` when the [read-only cache](#read-only-dependency-cache) is there |
+| `Cargo.toml` | exports `SCCACHE_WEBDAV_*`, and `RUSTC_WRAPPER=sccache` when the image has `sccache`; nothing when the server does not answer within 2 seconds |
+| `turbo.json` | exports `TURBO_API`, `TURBO_TEAM` and `TURBO_TOKEN` |
+
+A tool the job has configured itself is left alone (`GOCACHEPROG`, `GRADLE_RO_DEP_CACHE`, `SCCACHE_WEBDAV_ENDPOINT`,
+`RUSTC_WRAPPER` or any `TURBO_*` of these is set). The token is printed as `"${CI_JOB_TOKEN}"`, not as its value.
+Containers a job starts itself (`docker run`) get none of this unless the job passes the variables on.
+
+`silo hook post-build` drops the job's `silo db` leases. GitLab Runner does not run `post_build_script` after a failed
+script; those leases go when their `--ttl` ends. The flags of both are in the [command reference](cli.md#silo-hook).
 
 ## Read-only dependency cache
 

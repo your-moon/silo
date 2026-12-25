@@ -202,9 +202,7 @@ const (
 func withDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d := apiTimeout
-		if strings.HasPrefix(r.URL.Path, "/gradle/cache/") ||
-			strings.HasPrefix(r.URL.Path, "/go/cache/") ||
-			r.URL.Path == "/download/silo" {
+		if buildcache.IsStreamPath(r.URL.Path) || r.URL.Path == "/download/silo" {
 			d = streamTimeout
 		}
 		rc := http.NewResponseController(w)

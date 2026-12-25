@@ -47,6 +47,7 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo apply  --print-roots [--server URL --token-file FILE] [--config FILE]   the directories apply may write, one per line (install.sh puts them in the unit)
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
   silo gocacheprog [--dir DIR] [--server URL] [--read-only]                                   # Go 1.24+ GOCACHEPROG remote build cache
+  silo hook   env [--dir DIR] [--server URL] [--read-only] | post-build                       # for a runner's pre_build_script and post_build_script
   silo wait-io [--threshold PCT] [--metric full|some] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI I/O pressure drops (fail-open)
   silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--server URL] -- CMD ARGS...
                  in a CI job: skips CMD when this project already passed it on exactly these inputs; any doubt runs CMD
@@ -95,6 +96,8 @@ func main() {
 		err = cmdGradle(os.Args[2:])
 	case "gocacheprog":
 		err = cmdGoCacheProg(os.Args[2:])
+	case "hook":
+		cmdHook(os.Args[2:], os.Stdout, os.Stderr)
 	case "wait-io":
 		err = cmdWaitIO(os.Args[2:])
 	case "join":

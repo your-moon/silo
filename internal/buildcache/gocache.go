@@ -1,119 +1,74 @@
 package buildcache
 
 import (
-	"compress/gzip"
-	"errors"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
-
-	"github.com/your-moon/silo/internal/memo"
+	"time"
 )
 
-// GoProto is the protocol name Go GOCACHEPROG entries are stored under.
+// GoProto is the protocol name Go GOCACHEPROG entries are stored under: <action id>.a is the action's
+// goActionMeta, <output id>.o the output.
 const GoProto = "go"
 
-// gzipMinBytes is the smallest entry worth gzip-compressing over HTTP.
-const gzipMinBytes = 1024
+// Headers of GET /go/cache/action/{aid}. A 404 with hdrActionMiss is this endpoint's answer; one without it
+// comes from a server that does not have the endpoint.
+const (
+	hdrOutputID   = "X-Silo-Output-ID"
+	hdrOutputSize = "X-Silo-Output-Size"
+	hdrOutputTime = "X-Silo-Output-Time"
+	hdrActionMiss = "X-Silo-Action-Miss"
+)
 
-// whoGo verifies the caller from either the JOB-TOKEN header (used by silo gocacheprog and silo memo) or
-// HTTP Basic auth password (same convention as Gradle).
-func (s *Service) whoGo(r *http.Request) (memo.Project, error) {
-	token := r.Header.Get("JOB-TOKEN")
-	if token == "" {
-		_, token, _ = r.BasicAuth()
+// goAction answers an action lookup with the action's output in one response: what the action says is in the
+// headers, the output is the body. Like every read it fails open: whatever goes wrong is a miss.
+func (s *Service) goAction(w http.ResponseWriter, r *http.Request) {
+	miss := func() {
+		w.Header().Set(hdrActionMiss, "1")
+		http.Error(w, "miss", http.StatusNotFound)
 	}
-	return s.V.Verify(memo.WithClient(r.Context(), memo.ClientAddr(r)), token)
-}
-
-func acceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		enc := strings.TrimSpace(strings.Split(part, ";")[0])
-		if strings.EqualFold(enc, "gzip") {
-			return true
-		}
-	}
-	return false
-}
-
-// goGet fails open: a caller that cannot be identified, a bad key and a store error are all a miss (404),
-// so Go just compiles locally.
-func (s *Service) goGet(w http.ResponseWriter, r *http.Request) {
-	p, err := s.whoGo(r)
+	p, err := s.who(r)
 	if err != nil {
 		s.Store.Miss(GoProto)
-		http.Error(w, "miss", http.StatusNotFound)
+		miss()
 		return
 	}
-	key := r.PathValue("key")
-	if r.Method == http.MethodHead {
-		n, err := s.Store.StatFirst(p.ReadIdents(), GoProto, key)
-		if err != nil {
-			http.Error(w, "miss", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+	nss := p.ReadIdents()
+	meta, ok := s.readAction(nss, r.PathValue("aid"))
+	if !ok {
+		miss()
 		return
 	}
-	f, n, err := s.Store.OpenFirst(p.ReadIdents(), GoProto, key)
+	b, err := s.Store.OpenBlob(nss, GoProto, meta.OutputID+".o")
 	if err != nil {
-		http.Error(w, "miss", http.StatusNotFound)
+		miss()
 		return
 	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Vary", "Accept-Encoding")
-	if n >= gzipMinBytes && acceptsGzip(r) {
-		w.Header().Set("Content-Encoding", "gzip")
-		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
-		if err != nil {
-			return
-		}
-		_, _ = io.Copy(gz, f)
-		_ = gz.Close()
+	defer b.Close()
+	if b.Size != meta.Size {
+		miss()
 		return
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
-	_, _ = io.Copy(w, f)
+	h := w.Header()
+	h.Set(hdrOutputID, meta.OutputID)
+	h.Set(hdrOutputSize, strconv.FormatInt(meta.Size, 10))
+	h.Set(hdrOutputTime, meta.Time.UTC().Format(time.RFC3339Nano))
+	sendBlob(w, r, b, octetStream)
 }
 
-// goPut stores a Go build cache action index or output blob under the verified project's write namespace.
-// Gzip-encoded request bodies (Content-Encoding: gzip) are transparently decompressed while enforcing the
-// store's MaxEntry cap on the uncompressed size.
-func (s *Service) goPut(w http.ResponseWriter, r *http.Request) {
-	p, err := s.whoGo(r)
-	switch {
-	case memo.IsInvalid(err):
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	case err != nil:
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
+func (s *Service) readAction(nss []string, aid string) (goActionMeta, bool) {
+	var meta goActionMeta
+	f, _, err := s.Store.OpenFirst(nss, GoProto, aid+".a")
+	if err != nil {
+		return meta, false
 	}
-	var body io.Reader = r.Body
-	size := r.ContentLength
-	isGzip := strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip")
-	if isGzip {
-		gz, err := gzip.NewReader(r.Body)
-		if err != nil {
-			http.Error(w, "bad gzip body", http.StatusBadRequest)
-			return
-		}
-		defer gz.Close()
-		body = gz
-		size = -1
+	defer f.Close()
+	if err := json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(&meta); err != nil {
+		return meta, false
 	}
-	switch err := s.Store.Put(p.WriteIdent(), GoProto, r.PathValue("key"), body, size); {
-	case err == nil:
-		w.WriteHeader(http.StatusCreated)
-	case errors.Is(err, ErrTooLarge):
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
-	case errors.Is(err, ErrBadName):
-		http.Error(w, err.Error(), http.StatusBadRequest)
-	case isGzip && (errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.Is(err, io.ErrUnexpectedEOF)):
-		http.Error(w, "bad gzip body", http.StatusBadRequest)
-	default:
-		http.Error(w, "store failed", http.StatusInternalServerError)
-	}
+	// A job wrote it: only a hex id goes into a file name and a header.
+	id, err := hex.DecodeString(meta.OutputID)
+	return meta, err == nil && len(id) >= 2
 }

@@ -1,13 +1,15 @@
 // Package buildcache is a content-addressed blob store for remote build caches, with no protocol in it. A
-// protocol adapter (Gradle's HTTP build cache today; others later) maps its routes onto Open, Stat and Put.
+// protocol adapter (Gradle, Go, Turborepo, sccache, Bazel) maps its routes onto OpenBlob, Stat and Put.
 //
 // Layout: <dir>/<namespace>/<protocol>/<key[:2]>/<key>. The namespace is the identity GitLab vouched for
 // (p<project id>), so one project never reads another's entries. Writes go to a temporary file in the target
 // directory and are renamed into place, so a reader sees a whole entry or none. A hit touches the entry's
-// mtime: the store lives on a noatime mount and eviction (evict: files) goes by use.
+// mtime: the store lives on a noatime mount and eviction (evict: files) goes by use. An entry that shrinks is
+// stored gzip-compressed in the same one file (see compress.go).
 package buildcache
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -51,6 +53,7 @@ type Store struct {
 	walking bool
 }
 
+// usage is what a protocol takes on disk: bytes as stored, so after compression.
 type usage struct{ entries, bytes int64 }
 
 func NewStore(dir string, maxEntry int64) *Store {
@@ -81,18 +84,45 @@ func (s *Store) path(ns, proto, key string) (string, error) {
 	return filepath.Join(s.Dir, ns, proto, key[:2], key), nil
 }
 
-// Open returns the entry and its size and counts a hit; ErrNotFound counts a miss. A hit touches the mtime.
-func (s *Store) Open(ns, proto, key string) (*os.File, int64, error) {
+// Open returns the uncompressed entry and its size and counts a hit; ErrNotFound counts a miss. A hit touches
+// the mtime.
+func (s *Store) Open(ns, proto, key string) (io.ReadCloser, int64, error) {
 	return s.OpenFirst([]string{ns}, proto, key)
 }
 
-// OpenFirst checks each namespace in order, returning the first hit (and touching its mtime) and counting
+// OpenFirst is OpenBlob for a caller that only wants the uncompressed bytes.
+func (s *Store) OpenFirst(nss []string, proto, key string) (io.ReadCloser, int64, error) {
+	b, err := s.OpenBlob(nss, proto, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	r, err := b.Reader()
+	if err != nil {
+		b.Close()
+		return nil, 0, ErrNotFound
+	}
+	return r, b.Size, nil
+}
+
+// OpenBlob checks each namespace in order, returning the first hit (and touching its mtime) and counting
 // exactly one hit or one miss for proto regardless of how many namespaces were tried.
-func (s *Store) OpenFirst(nss []string, proto, key string) (*os.File, int64, error) {
+func (s *Store) OpenBlob(nss []string, proto, key string) (*Blob, error) {
 	c := s.counter(proto)
-	if len(nss) == 0 {
+	b, p, err := s.find(nss, proto, key)
+	if err != nil {
 		c.misses.Add(1)
-		return nil, 0, ErrBadName
+		return nil, err
+	}
+	now := s.Now()
+	_ = os.Chtimes(p, now, now) // best effort: a read-only store still serves
+	c.hits.Add(1)
+	return b, nil
+}
+
+// find opens the entry in the first namespace that has a readable one, without counting or touching.
+func (s *Store) find(nss []string, proto, key string) (*Blob, string, error) {
+	if len(nss) == 0 {
+		return nil, "", ErrBadName
 	}
 	var lastErr error = ErrNotFound
 	for _, ns := range nss {
@@ -101,55 +131,34 @@ func (s *Store) OpenFirst(nss []string, proto, key string) (*os.File, int64, err
 			lastErr = err
 			continue
 		}
-		f, err := os.Open(p)
+		b, err := openBlob(p)
 		if err != nil {
 			lastErr = ErrNotFound
 			continue
 		}
-		fi, err := f.Stat()
-		if err != nil || !fi.Mode().IsRegular() {
-			f.Close()
-			lastErr = ErrNotFound
-			continue
-		}
-		now := s.Now()
-		_ = os.Chtimes(p, now, now) // best effort: a read-only store still serves
-		c.hits.Add(1)
-		return f, fi.Size(), nil
+		return b, p, nil
 	}
-	c.misses.Add(1)
-	return nil, 0, lastErr
+	return nil, "", lastErr
 }
 
-// Stat answers "is there an entry" without counting or touching.
+// Stat answers "is there an entry", and its uncompressed size, without counting or touching.
 func (s *Store) Stat(ns, proto, key string) (int64, error) {
 	return s.StatFirst([]string{ns}, proto, key)
 }
 
-// StatFirst answers "is there an entry" across namespaces in order without counting or touching.
+// StatFirst is Stat across namespaces in order.
 func (s *Store) StatFirst(nss []string, proto, key string) (int64, error) {
-	if len(nss) == 0 {
-		return 0, ErrBadName
+	b, _, err := s.find(nss, proto, key)
+	if err != nil {
+		return 0, err
 	}
-	var lastErr error = ErrNotFound
-	for _, ns := range nss {
-		p, err := s.path(ns, proto, key)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		fi, err := os.Stat(p)
-		if err != nil || !fi.Mode().IsRegular() {
-			lastErr = ErrNotFound
-			continue
-		}
-		return fi.Size(), nil
-	}
-	return 0, lastErr
+	defer b.Close()
+	return b.Size, nil
 }
 
-// Put stores r as the entry. size is the declared length, or -1 when unknown; one over the cap is refused
-// before a byte is read, and a body that turns out longer than the cap is cut off and refused.
+// Put stores r as the entry, compressed when that makes it smaller. size is the declared length, or -1 when unknown; one over the cap is refused
+// before a byte is read, and a body that turns out longer than the cap is cut off and refused. The cap is on the
+// uncompressed size.
 func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 	c := s.counter(proto)
 	p, err := s.path(ns, proto, key)
@@ -160,6 +169,11 @@ func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 		c.rejected.Add(1)
 		return ErrTooLarge
 	}
+	src := io.LimitReader(r, s.MaxEntry+1)
+	var head bytes.Buffer
+	if _, err := io.CopyN(&head, src, sampleLen); err != nil && err != io.EOF {
+		return err
+	}
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -168,11 +182,11 @@ func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name()) // a no-op after the rename
-	n, err := io.Copy(tmp, io.LimitReader(r, s.MaxEntry+1))
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
+	defer func() { // tmp may be swapped for a plain copy below
+		tmp.Close()
+		os.Remove(tmp.Name()) // a no-op after the rename
+	}()
+	n, unshrunk, err := writeEntry(tmp, head.Bytes(), src)
 	switch {
 	case err != nil:
 		return err
@@ -181,6 +195,22 @@ func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 		return ErrTooLarge
 	case size >= 0 && n != size:
 		return io.ErrUnexpectedEOF
+	}
+	if unshrunk {
+		plain, err := plainCopy(dir, tmp.Name())
+		if err != nil {
+			return err
+		}
+		tmp.Close()
+		os.Remove(tmp.Name())
+		tmp = plain
+	}
+	fi, err := tmp.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
 	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return err
@@ -195,8 +225,31 @@ func (s *Store) Put(ns, proto, key string, r io.Reader, size int64) error {
 		return err
 	}
 	c.puts.Add(1)
-	s.recordPutUsage(proto, n, hadOld, oldSize)
+	s.recordPutUsage(proto, fi.Size(), hadOld, oldSize)
 	return nil
+}
+
+// plainCopy writes the uncompressed form of the entry at path to a new temporary file in dir.
+func plainCopy(dir, path string) (*os.File, error) {
+	b, err := openBlob(path)
+	if err != nil {
+		return nil, err
+	}
+	defer b.Close()
+	r, err := b.Reader()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(dir, tmpName+"*")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return f, nil
 }
 
 func (s *Store) recordPutUsage(proto string, newSize int64, hadOld bool, oldSize int64) {
