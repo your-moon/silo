@@ -219,15 +219,45 @@ Keep the quotes around `$(...)`. An image without the binary only logs that it w
 | `build.gradle`, `settings.gradle` (also `.kts`) | writes the init script into `$GRADLE_USER_HOME` when that is set; exports `GRADLE_RO_DEP_CACHE` when the [read-only cache](#read-only-dependency-cache) is there |
 | `Cargo.toml` | exports `SCCACHE_WEBDAV_*`, and `RUSTC_WRAPPER=sccache` when the image has `sccache`; nothing when the server does not answer within 1 second |
 | `turbo.json` | exports `TURBO_API`, `TURBO_TEAM` and `TURBO_TOKEN` |
+| `go.mod`, with `--trimpath` | exports `GOFLAGS` with `-trimpath`, see [below](#sharing-between-checkout-directories---trimpath) |
 | `go.mod`, with `--go-proxy` | exports `GOPROXY`, see [package proxies](#package-proxies-on-the-lan) |
 | `package.json` or a lock file, with `--npm-proxy` | exports `npm_config_registry`, `YARN_NPM_REGISTRY_SERVER` and `BUN_INSTALL_REGISTRY`, see [package proxies](#package-proxies-on-the-lan) |
 
 A tool the job has configured itself is left alone (`GOCACHEPROG`, `GRADLE_RO_DEP_CACHE`, `SCCACHE_WEBDAV_ENDPOINT`,
 `RUSTC_WRAPPER` or any `TURBO_*` of these is set). The token is printed as `"${CI_JOB_TOKEN}"`, not as its value.
 Containers a job starts itself (`docker run`) get none of this: see [below](#containers-a-job-starts-itself-silo-hook-docker-args).
+Nor do [image builds](#image-builds-silo-hook-buildx-args).
 
 `silo hook post-build` drops the job's `silo db` leases. GitLab Runner does not run `post_build_script` after a failed
 script; those leases go when their `--ttl` ends. The flags of both are in the [command reference](cli.md#silo-hook).
+
+### Sharing between checkout directories: `--trimpath`
+
+Go puts the directory of a package into the key of its cache entry. GitLab Runner checks a project out under
+`builds/<runner token>/<slot>/...`, so by default a job gets no hits for the project's own packages from another host or
+even from another slot of the same runner. With `-trimpath` the directory is not part of the key. Turn it on for a
+runner or, better, for one project after another, with a variable or with `silo hook env --trimpath`:
+
+```yaml
+variables:
+  SILO_GO_TRIMPATH: "1"
+```
+
+`silo hook env` then adds `-trimpath` to `GOFLAGS` in every work tree with a `go.mod`, and `silo hook docker-args` passes
+the result on to the container, where it takes the place of a `GOFLAGS` of the image. The other flags in the job's
+`GOFLAGS` stay.
+
+**It is off by default because it can break tests.** With `-trimpath`, `runtime.Caller(0)` gives
+`example.com/app/db/db_test.go` and not a path on the disk. A test that finds its fixtures or migrations relative to
+that then fails with "no such file or directory". Look for it first:
+
+```sh
+grep -rn 'runtime\.Caller' --include='*_test.go' .
+```
+
+`go test` runs each test in the directory of its package, so `os.ReadFile("testdata/x.sql")` works either way. A project
+that can not change its tests opts out of a runner's setting with `GOFLAGS: "-trimpath=false"`, which the hook leaves as
+it is. Stack traces show the shortened paths too.
 
 ### Package proxies on the LAN
 
@@ -242,6 +272,8 @@ module proxy) and a Verdaccio (or another npm registry proxy). Name them once in
 Both `silo hook env` and `silo hook docker-args` first ask whether the proxy is up: `/healthz` of the Go one (`/` when it
 has no such route) and `/-/ping` of the npm one. All servers are asked at the same time, so a job waits at most 1 second
 in all, and one that does not answer is left out with a line on stderr. Like the rest of the hook this needs `SILO_URL`.
+An image build does not see the job's environment: for `docker build` there is
+[`silo hook buildx-args`](#image-builds-silo-hook-buildx-args), which needs only the proxies.
 
 - **Go.** `GOPROXY` becomes `<url>|https://proxy.golang.org,direct`. The `|` lets Go go on after any error, so a proxy
   that restarts in the middle of a job does not fail it; after a `,` Go goes on only when a module is not found. That
@@ -279,6 +311,7 @@ works too, but the shell then expands the rest of the line twice: put a `\` befo
 | `build.gradle`, `settings.gradle` (also `.kts`) | `-v <cache>:/gradle-ro:ro -e GRADLE_RO_DEP_CACHE=/gradle-ro` when the host has the read-only cache |
 | `Cargo.toml` | `-e SCCACHE_WEBDAV_ENDPOINT=... -e SCCACHE_WEBDAV_USERNAME=silo -e SCCACHE_WEBDAV_PASSWORD=...` when the server answers |
 | `turbo.json` | `-e TURBO_API=... -e TURBO_TEAM=silo -e TURBO_TOKEN=...` |
+| `go.mod`, with `--trimpath` | `-e GOFLAGS=...`, the job's own with `-trimpath` |
 | `go.mod`, with `--go-proxy` | `-e 'GOPROXY=...'` when the proxy answers |
 | `package.json` or a lock file, with `--npm-proxy` | `-e npm_config_registry=... -e YARN_NPM_REGISTRY_SERVER=... -e BUN_INSTALL_REGISTRY=...` when the proxy answers |
 
@@ -300,6 +333,68 @@ What to know about the container:
 Like the other hooks it exits 0 whatever happens. Without a server URL or a token it prints nothing, and `docker run`
 goes on without a cache. What would stop the container or the build is left out, with a line on stderr: a binary
 that is not there or not for Linux, a path with a colon, a server that does not answer sccache.
+
+### Image builds: `silo hook buildx-args`
+
+The `RUN` steps of `docker build` and `docker buildx build` do not see the job's environment, so what `silo hook env` has
+set does nothing there. `silo hook buildx-args` prints the [package proxies](#package-proxies-on-the-lan) as
+`--build-arg` flags. In `.gitlab-ci.yml`, with `SILO_GO_PROXY` and `SILO_NPM_PROXY` set on the runner:
+
+```yaml
+image:
+  stage: build
+  script:
+    - eval "set -- $(silo hook buildx-args)" && docker buildx build "$@" -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" .
+```
+
+In the `Dockerfile`, each stage names the ones it uses, after its `FROM` and before the first download:
+
+```dockerfile
+FROM node:22 AS web
+ARG npm_config_registry
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM golang:1.25 AS backend
+ARG GOPROXY
+WORKDIR /src
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -o /app .
+
+FROM gcr.io/distroless/static
+COPY --from=web /web/dist /web
+COPY --from=backend /app /app
+ENTRYPOINT ["/app"]
+```
+
+Write `ARG GOPROXY` without a `=`: without a `--build-arg`, as on a laptop or when the proxy is down, the variable is then
+not set and the tool uses its own default.
+
+| when | flags |
+| --- | --- |
+| `--go-proxy` answers | `--build-arg 'GOPROXY=<url>\|https://proxy.golang.org,direct'` |
+| `--npm-proxy` answers | `--build-arg npm_config_registry=<url>` (npm, pnpm, Yarn 1), `--build-arg BUN_INSTALL_REGISTRY=<url>`, `--build-arg YARN_NPM_REGISTRY_SERVER=<url>` (Yarn 2 and later) |
+| that one is `http://` | also `--build-arg YARN_UNSAFE_HTTP_WHITELIST=<host>`, which Yarn 2 and later need |
+
+- It does not look for a `go.mod` or `package.json`, as in a monorepo those are further down. Docker ignores a build
+  argument that no stage declares; at most it prints a warning.
+- The npm ones are left out when `.npmrc`, `.yarnrc`, `.yarnrc.yml` or `bunfig.toml` in the root of the work tree names a
+  registry. For one further down, such as `web/.npmrc`, leave the `ARG` out of the stage that uses it.
+- `GOPROXY` and the like in the job's environment change nothing, as `silo hook env` may have set them. To use another
+  value, put your own `--build-arg` after `"$@"`: the last one counts.
+- The build has to reach the proxy from its own network, so a proxy on `localhost` does not work.
+- The value of an `ARG` is part of the layer cache's key. When a proxy goes down or comes back, the `RUN` steps after the
+  `ARG` run again.
+- **No secrets.** Build arguments stay readable in the image's history. The job token is never printed, and a proxy whose
+  URL has a user or a password is left out, with a line on stderr.
+
+It needs neither `SILO_URL` nor `CI_JOB_TOKEN`, and always exits 0. When no proxy is configured or none answers within 1
+second it prints nothing, and the build goes on without them.
 
 ## Read-only dependency cache
 

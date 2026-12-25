@@ -8,6 +8,13 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **`silo hook buildx-args`**: prints the LAN package proxies that answer (`SILO_GO_PROXY`, `SILO_NPM_PROXY`) as
+  shell-quoted `--build-arg` flags for `docker build` and `docker buildx build`, whose `RUN` steps do not see what
+  `silo hook env` exports. Needs neither `SILO_URL` nor `$CI_JOB_TOKEN`, prints nothing when no proxy answers within 1 s,
+  and leaves out a proxy URL with credentials, as build arguments stay in the image history.
+- **`--trimpath` (`SILO_GO_TRIMPATH=1`, off by default) on `silo hook env` and `silo hook docker-args`**: adds `-trimpath`
+  to `GOFLAGS`, so that Go cache entries are shared between hosts and checkout directories. Opt-in, as it breaks tests
+  that find their files with `runtime.Caller(0)`.
 - **Safe GitLab pipeline auto-cancel (`auto_cancel:` in `fleet.yaml`, off by default)**: supports `off | observe | auto`
   modes to detect or cancel redundant same-commit push+MR and superseded MR pipelines while protecting default/release
   branches, merge trains, and deploy/migrate jobs (including child pipelines), with automatic 401/403/429 backoff,

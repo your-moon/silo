@@ -35,11 +35,11 @@ var (
 	hookGOOS     = runtime.GOOS
 )
 
-const hookWant = "silo hook env|docker-args|post-build"
+const hookWant = "silo hook env|docker-args|buildx-args|post-build"
 
 // cmdHook is `silo hook env|post-build`, which a runner calls around every job of every project, and `silo hook
-// docker-args`, which a job calls for the containers it starts itself. It returns no error, whatever happens: a
-// job must not fail because of its cache.
+// docker-args` and `silo hook buildx-args`, which a job calls for the containers and image builds it starts itself.
+// It returns no error, whatever happens: a job must not fail because of its cache.
 func cmdHook(args []string, stdout, stderr io.Writer) {
 	log := hookLogger(stderr)
 	if len(args) == 0 {
@@ -51,6 +51,8 @@ func cmdHook(args []string, stdout, stderr io.Writer) {
 		hookEnv(args[1:], stdout, stderr, log)
 	case "docker-args":
 		hookDockerArgs(args[1:], stdout, stderr, log)
+	case "buildx-args":
+		hookBuildxArgs(args[1:], stdout, stderr, log)
 	case "post-build":
 		hookPostBuild(args[1:], stderr, log)
 	default:
@@ -93,7 +95,7 @@ type hookOpts struct {
 	dir, base                        string
 	token, ciToken                   string
 	siloBin, gradleRO, goCacheDir    string
-	readOnly                         bool
+	readOnly, trimpath               bool
 	isGo, isGradle, isCargo, isTurbo bool
 	isJS                             bool
 
@@ -117,24 +119,32 @@ func (o hookOpts) tokenExpr() string {
 	return shellQuote(o.token)
 }
 
-// parseHook reads the flags, those that extra defines too. ok is false when there is nothing to print.
-func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, extra func(fs *flag.FlagSet)) (o hookOpts, ok bool) {
+// proxyFlags defines the flags that buildx-args shares with the others: the work tree and the package proxies.
+func (o *hookOpts) proxyFlags(fs *flag.FlagSet) {
 	defDir := os.Getenv("CI_PROJECT_DIR")
 	if defDir == "" {
 		defDir = "."
 	}
+	fs.StringVar(&o.dir, "dir", defDir, "the job's work tree, whose files say which tools it uses (default $CI_PROJECT_DIR)")
+	fs.StringVar(&o.goProxy, "go-proxy", os.Getenv("SILO_GO_PROXY"), "Go module proxy on the LAN, such as Athens, used when it answers (default $SILO_GO_PROXY)")
+	fs.StringVar(&o.npmProxy, "npm-proxy", os.Getenv("SILO_NPM_PROXY"), "npm registry proxy on the LAN, such as Verdaccio, used when it answers (default $SILO_NPM_PROXY)")
+}
+
+func trimURL(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
+
+// parseHook reads the flags, those that extra defines too. ok is false when there is nothing to print.
+func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, extra func(fs *flag.FlagSet)) (o hookOpts, ok bool) {
 	fs := flag.NewFlagSet("hook "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.dir, "dir", defDir, "the job's work tree, whose files say which tools it uses (default $CI_PROJECT_DIR)")
+	o.proxyFlags(fs)
 	server := fs.String("server", os.Getenv("SILO_URL"), "pool server URL (default $SILO_URL; empty: print nothing)")
 	// The default is not given to the flag package: it would print the token in the usage.
 	tokenFlag := fs.String("token", "", "job token (default $CI_JOB_TOKEN; empty: print nothing)")
 	fs.StringVar(&o.siloBin, "silo-bin", "", "silo binary the job runs as its GOCACHEPROG (default this executable)")
 	fs.StringVar(&o.gradleRO, "gradle-ro-cache", "", "read-only Gradle dependency cache (default "+hookGradleRO+" if present)")
 	fs.StringVar(&o.goCacheDir, "go-cache-dir", "", "local Go cache directory of silo gocacheprog (sets SILO_GO_CACHE_DIR; docker-args mounts it)")
-	fs.StringVar(&o.goProxy, "go-proxy", os.Getenv("SILO_GO_PROXY"), "Go module proxy on the LAN, such as Athens, used when it answers (default $SILO_GO_PROXY)")
-	fs.StringVar(&o.npmProxy, "npm-proxy", os.Getenv("SILO_NPM_PROXY"), "npm registry proxy on the LAN, such as Verdaccio, used when it answers (default $SILO_NPM_PROXY)")
 	fs.BoolVar(&o.readOnly, "read-only", false, "read the Go cache without uploading to it (sets SILO_GO_CACHE_READONLY=1)")
+	fs.BoolVar(&o.trimpath, "trimpath", envTrue("SILO_GO_TRIMPATH"), "add -trimpath to GOFLAGS, so that hosts and checkout directories share Go cache entries; breaks tests that open files next to runtime.Caller (default $SILO_GO_TRIMPATH)")
 	if extra != nil {
 		extra(fs)
 	}
@@ -148,8 +158,7 @@ func parseHook(name string, args []string, stderr io.Writer, log *slog.Logger, e
 			o.token = *tokenFlag
 		}
 	})
-	trim := func(u string) string { return strings.TrimRight(strings.TrimSpace(u), "/") }
-	o.base, o.goProxy, o.npmProxy = trim(*server), trim(o.goProxy), trim(o.npmProxy)
+	o.base, o.goProxy, o.npmProxy = trimURL(*server), trimURL(o.goProxy), trimURL(o.npmProxy)
 	if o.base == "" || o.token == "" {
 		return o, false
 	}
@@ -190,6 +199,15 @@ func (o *hookOpts) probe(log *slog.Logger) {
 	if o.isCargo && !o.jobSet("SCCACHE_WEBDAV_ENDPOINT", o.base+"/sccache") {
 		wg.Go(func() { o.sccacheErr = hookProbe(ctx, o.base) })
 	}
+	o.probeProxies(ctx, &wg, log,
+		o.isGo && o.goProxy != "" && !o.jobSet("GOPROXY", goProxyList(o.goProxy)),
+		o.isJS && o.npmProxy != "" && !ownRegistry(log, o.dir))
+	wg.Wait()
+}
+
+// probeProxies starts in wg a probe of each package proxy that is wanted. The URL of one that is not wanted or does
+// not answer is an empty string once wg is done.
+func (o *hookOpts) probeProxies(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, wantGo, wantNpm bool) {
 	proxy := func(tool string, u *string, wanted bool, check func(context.Context, string) error) {
 		if !wanted {
 			*u = ""
@@ -207,12 +225,11 @@ func (o *hookOpts) probe(log *slog.Logger) {
 			}
 		})
 	}
-	proxy("go", &o.goProxy, o.isGo && o.goProxy != "" && !o.jobSet("GOPROXY", goProxyList(o.goProxy)), probeGoProxy)
-	proxy("npm", &o.npmProxy, o.isJS && o.npmProxy != "" && !ownRegistry(log, o.dir), func(ctx context.Context, u string) error {
+	proxy("go", &o.goProxy, wantGo, probeGoProxy)
+	proxy("npm", &o.npmProxy, wantNpm, func(ctx context.Context, u string) error {
 		_, err := probeURL(ctx, u+"/-/ping")
 		return err
 	})
-	wg.Wait()
 }
 
 // goProxyList is the GOPROXY value for a proxy. After a "|" Go goes on to the next one whatever the error; after a
@@ -291,6 +308,17 @@ func (o hookOpts) proxyVars(set func(name, value string)) {
 	set("YARN_NPM_REGISTRY_SERVER", o.npmProxy)
 }
 
+// trimpathFlags is the GOFLAGS value own with -trimpath. Without that flag Go hashes the directory of a package into
+// the key of its cache entry, and every checkout directory has entries of its own. A -trimpath=false of the job stays.
+func trimpathFlags(own string) string {
+	for _, f := range strings.Fields(own) {
+		if f == "-trimpath" || strings.HasPrefix(f, "-trimpath=") {
+			return own
+		}
+	}
+	return strings.TrimSpace(own + " -trimpath")
+}
+
 func hookEnv(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	o, ok := parseHook("env", args, stderr, log, nil)
 	if !ok {
@@ -301,6 +329,11 @@ func hookEnv(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	// silo gocacheprog and the Gradle init script read SILO_URL and CI_JOB_TOKEN themselves.
 	if (o.isGo || o.isGradle) && os.Getenv("SILO_URL") != o.base {
 		env.set("SILO_URL", o.base)
+	}
+	if o.isGo && o.trimpath {
+		if own := os.Getenv("GOFLAGS"); trimpathFlags(own) != own {
+			env.set("GOFLAGS", trimpathFlags(own))
+		}
 	}
 	if o.isGo {
 		hookGo(&env, log, o.siloBin, o.goCacheDir, o.readOnly)
@@ -378,6 +411,9 @@ func hookDockerArgs(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	if o.ciToken != "" {
 		d.add("-e", "CI_JOB_TOKEN")
 	}
+	if o.isGo && o.trimpath {
+		d.env("GOFLAGS", trimpathFlags(os.Getenv("GOFLAGS"))) // also when the job has it: the container does not
+	}
 	if o.isGo && err == nil {
 		dockerGo(&d, log, o, inSilo, inGoCache)
 	}
@@ -401,6 +437,57 @@ func hookDockerArgs(args []string, stdout, stderr io.Writer, log *slog.Logger) {
 	}
 	o.proxyVars(d.env)
 	_, _ = io.WriteString(stdout, strings.Join(d.words, " ")+"\n")
+}
+
+// hookBuildxArgs prints the --build-arg flags that point an image build at the package proxies. It needs no pool
+// server and no token. It does not look for go.mod or package.json, which a monorepo has further down, as a build
+// ignores an argument that no stage declares; nor at GOPROXY and the like in the job's environment, which are often
+// the work of hookEnv and which no build sees.
+func hookBuildxArgs(args []string, stdout, stderr io.Writer, log *slog.Logger) {
+	var o hookOpts
+	fs := flag.NewFlagSet("hook buildx-args", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	o.proxyFlags(fs)
+	if fs.Parse(args) != nil {
+		return
+	}
+	o.goProxy, o.npmProxy = trimURL(o.goProxy), trimURL(o.npmProxy)
+	// Build arguments stay readable in the history of the image.
+	for tool, u := range map[string]*string{"go": &o.goProxy, "npm": &o.npmProxy} {
+		if hasSecret(*u) {
+			log.Warn("hook_proxy_skipped", "proxy", tool, "error", "its URL has credentials, which the image history would show")
+			*u = ""
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hookProbeTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	o.probeProxies(ctx, &wg, log, o.goProxy != "", o.npmProxy != "" && !ownRegistry(log, o.dir))
+	wg.Wait()
+
+	var d dockerArgs
+	arg := func(name, value string) { d.add("--build-arg", name+"="+value) }
+	if o.goProxy != "" {
+		arg("GOPROXY", goProxyList(o.goProxy))
+	}
+	if o.npmProxy != "" {
+		arg("npm_config_registry", o.npmProxy)
+		arg("BUN_INSTALL_REGISTRY", o.npmProxy)
+		arg("YARN_NPM_REGISTRY_SERVER", o.npmProxy)
+		if u, err := url.Parse(o.npmProxy); err == nil && u.Scheme == "http" {
+			arg("YARN_UNSAFE_HTTP_WHITELIST", u.Hostname())
+		}
+	}
+	if len(d.words) > 0 {
+		_, _ = io.WriteString(stdout, strings.Join(d.words, " ")+"\n")
+	}
+}
+
+// hasSecret reports whether a proxy's URL has a user or a password, or the job token anywhere in it.
+func hasSecret(s string) bool {
+	token := os.Getenv("CI_JOB_TOKEN")
+	u, err := url.Parse(s)
+	return err == nil && u.User != nil || token != "" && strings.Contains(s, token)
 }
 
 var errColon = errors.New("docker can not mount a path with a colon")

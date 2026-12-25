@@ -310,6 +310,7 @@ nothing without a server URL or a token, and it leaves a tool alone that the job
 | `--read-only` | off | Sets `SILO_GO_CACHE_READONLY=1`: read the Go cache without uploading. The other tools still upload. |
 | `--go-proxy URL` | `$SILO_GO_PROXY` | Go module proxy on the LAN, such as Athens. With a `go.mod` and no `GOPROXY` of the job, sets `GOPROXY` to it when it answers, with `proxy.golang.org` and `direct` behind it. |
 | `--npm-proxy URL` | `$SILO_NPM_PROXY` | npm registry proxy on the LAN, such as Verdaccio. With a `package.json` or a lock file of npm, pnpm, Yarn or Bun, sets `npm_config_registry`, `YARN_NPM_REGISTRY_SERVER` and `BUN_INSTALL_REGISTRY` to it when it answers. |
+| `--trimpath` | `$SILO_GO_TRIMPATH`, else off | With a `go.mod`, adds `-trimpath` to `GOFLAGS`, so that hosts and checkout directories share Go cache entries. Other flags in `GOFLAGS` stay, and so does a `-trimpath` or `-trimpath=false` of the job. It breaks tests that find their files with `runtime.Caller(0)`: see [build-cache.md](build-cache.md#sharing-between-checkout-directories---trimpath). |
 
 All servers are asked at the same time and have 1 second to answer; one that does not is left out. See
 [build-cache.md](build-cache.md#package-proxies-on-the-lan) for the two proxies.
@@ -334,6 +335,30 @@ flags of `silo hook env`, with these differences:
 | `--go-cache-dir DIR` | none | Directory of the host that is mounted as the container's Go cache directory. |
 | `--container-silo PATH` | `/usr/local/bin/silo` | Where the binary is in the container. |
 | `--container-go-cache DIR` | `/tmp/silo-gocache` | `SILO_GO_CACHE_DIR` in the container. |
+
+With `--trimpath` the container gets the job's `GOFLAGS` with `-trimpath`, in place of a `GOFLAGS` of the image.
+
+`silo hook buildx-args` is for a job that calls `docker build` or `docker buildx build`: it prints, as one line of quoted
+shell words, the `--build-arg` flags that point the build at the package proxies that answer. Use it through `eval` too:
+
+```sh
+eval "set -- $(silo hook buildx-args)" && docker buildx build "$@" -t app .
+```
+
+The flags are `--build-arg GOPROXY=...` for the Go proxy, and `npm_config_registry`, `BUN_INSTALL_REGISTRY`,
+`YARN_NPM_REGISTRY_SERVER` and, for an `http://` proxy, `YARN_UNSAFE_HTTP_WHITELIST` for the npm one. A stage of the
+Dockerfile gets those it declares with `ARG`; there is an example in
+[build-cache.md](build-cache.md#image-builds-silo-hook-buildx-args). It needs neither `SILO_URL` nor `CI_JOB_TOKEN`, and
+prints nothing when no proxy is configured or none answers within 1 second. It takes only these flags:
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--dir DIR` | `$CI_PROJECT_DIR`, else `.` | Where to look for a `.npmrc`, `.yarnrc`, `.yarnrc.yml` or `bunfig.toml` that names a registry; the npm proxy is then left out. |
+| `--go-proxy URL` | `$SILO_GO_PROXY` | Go module proxy on the LAN. |
+| `--npm-proxy URL` | `$SILO_NPM_PROXY` | npm registry proxy on the LAN. |
+
+Build arguments stay in the image's history, so it never prints the token, and leaves out a proxy whose URL has a user or
+a password.
 
 `silo hook post-build` is for `post_build_script`: it drops the [`silo db`](db.md) leases of `$CI_JOB_ID`, and does
 nothing on a host without the engine.

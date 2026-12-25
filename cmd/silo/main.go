@@ -48,7 +48,7 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo apply  --print-roots [--server URL --token-file FILE] [--config FILE]   the directories apply may write, one per line (install.sh puts them in the unit)
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
   silo gocacheprog [--dir DIR] [--server URL] [--read-only] [--stats]                         # Go 1.24+ GOCACHEPROG remote build cache
-  silo hook   env [--dir DIR] [--server URL] [--read-only] [--go-proxy URL] [--npm-proxy URL] | docker-args | post-build  # for a runner's pre_build_script and post_build_script
+  silo hook   env [--dir DIR] [--server URL] [--read-only] [--go-proxy URL] [--npm-proxy URL] [--trimpath] | docker-args | buildx-args [--dir DIR] [--go-proxy URL] [--npm-proxy URL] | post-build  # for a runner's pre_build_script and post_build_script, and a job's docker run and docker build
   silo wait-io [--threshold PCT] [--metric full|some] [--max-cpu-psi PCT] [--max-mem-psi PCT] [--server URL --peer HOST] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI drops (fail-open)
   silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--out PATH]... [--max-out-size SIZE] [--server URL] -- CMD ARGS...
                  in a CI job: skips CMD when this project already passed it on exactly these inputs (restoring --out if set); any doubt runs CMD

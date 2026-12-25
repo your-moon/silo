@@ -25,7 +25,7 @@ const hookToken = "glcbt-very-secret"
 func hookJob(t *testing.T, files ...string) string {
 	t.Helper()
 	for _, n := range []string{"SILO_URL", "GOCACHEPROG", "GRADLE_USER_HOME", "GRADLE_RO_DEP_CACHE", "RUSTC_WRAPPER", "SCCACHE_WEBDAV_ENDPOINT",
-		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV", "SILO_GO_CACHE_READONLY", "SILO_GO_CACHE_STATS",
+		"TURBO_API", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "SILO_DB_SOCKET", "SILO_DB_LEASE", "SILO_ENV", "SILO_GO_CACHE_READONLY", "SILO_GO_CACHE_STATS", "SILO_GO_TRIMPATH", "GOFLAGS",
 		"SILO_GO_PROXY", "SILO_NPM_PROXY", "GOPROXY", "npm_config_registry", "NPM_CONFIG_REGISTRY", "BUN_INSTALL_REGISTRY", "YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST"} {
 		t.Setenv(n, "")
 	}
@@ -336,8 +336,14 @@ func TestHookLogFieldsAndUnknownCommand(t *testing.T) {
 // after "run", and what the token variables were for it.
 func dockerArgv(t *testing.T, script string, args ...string) (argv []string, out, errs string) {
 	t.Helper()
+	return hookArgv(t, "docker-args", script, args...)
+}
+
+// hookArgv is dockerArgv for the hook command cmd. The first argument of docker is left out.
+func hookArgv(t *testing.T, cmd, script string, args ...string) (argv []string, out, errs string) {
+	t.Helper()
 	var o, e bytes.Buffer
-	cmdHook(append([]string{"docker-args"}, args...), &o, &e)
+	cmdHook(append([]string{cmd}, args...), &o, &e)
 	bin := t.TempDir()
 	fake := "#!/bin/sh\nshift\nprintf '%s\\0' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fake), 0o755); err != nil {
@@ -678,5 +684,215 @@ func TestHookAsksAllServersAtOnce(t *testing.T) {
 		if n := strings.Count(errb.String(), "hook_proxy_skipped"); n != 2 || !strings.Contains(errb.String(), "hook_sccache_skipped") || strings.Contains(out.String(), "registry") {
 			t.Errorf("%s: %s%s", cmd, out.String(), errb.String())
 		}
+	}
+}
+
+func TestHookTrimpath(t *testing.T) {
+	const silo = "http://silo:1"
+	bin := fakeExe(t, filepath.Join(t.TempDir(), "silo"))
+	for name, c := range map[string]struct {
+		file, env, own string
+		flag           []string
+		want           string // GOFLAGS of the job and of the container; "" when none is set
+		noExport       bool   // hook env has nothing to change
+	}{
+		"off by default":      {file: "go.mod", own: "-mod=readonly", want: "", noExport: true},
+		"flag":                {file: "go.mod", flag: []string{"--trimpath"}, want: "-trimpath"},
+		"variable":            {file: "go.mod", env: "1", want: "-trimpath"},
+		"variable is 0":       {file: "go.mod", env: "0", want: "", noExport: true},
+		"flag over variable":  {file: "go.mod", env: "1", flag: []string{"--trimpath=false"}, want: "", noExport: true},
+		"keeps the job's own": {file: "go.mod", env: "1", own: "-mod=readonly -tags=a,b", want: "-mod=readonly -tags=a,b -trimpath"},
+		"already there":       {file: "go.mod", env: "1", own: "-trimpath -mod=readonly", want: "-trimpath -mod=readonly", noExport: true},
+		"the job says no":     {file: "go.mod", env: "1", own: "-trimpath=false", want: "-trimpath=false", noExport: true},
+		"another flag's name": {file: "go.mod", env: "1", own: "-tags=x-trimpath", want: "-tags=x-trimpath -trimpath"},
+		"no Go":               {file: "package.json", env: "1", own: "-mod=readonly", want: "", noExport: true},
+		"own quotes survive":  {file: "go.mod", env: "1", own: `'-ldflags=-s -w'`, want: `'-ldflags=-s -w' -trimpath`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hookJob(t, c.file)
+			t.Setenv("SILO_GO_TRIMPATH", c.env)
+			t.Setenv("GOFLAGS", c.own)
+			args := append([]string{"--server", silo, "--silo-bin", bin}, c.flag...)
+			got, out, _ := evalHook(t, append([]string{"env"}, args...), "GOFLAGS")
+			if c.noExport {
+				if strings.Contains(out, "GOFLAGS") {
+					t.Errorf("env exports GOFLAGS:\n%s", out)
+				}
+			} else if got["GOFLAGS"] != c.want {
+				t.Errorf("env: GOFLAGS = %q, want %q", got["GOFLAGS"], c.want)
+			}
+			argv, _, _ := dockerArgv(t, dockerSet, args...)
+			var flags []string
+			for _, a := range argv {
+				if v, ok := strings.CutPrefix(a, "GOFLAGS="); ok {
+					flags = append(flags, v)
+				}
+			}
+			if c.want == "" && flags != nil || c.want != "" && !slices.Equal(flags, []string{c.want}) {
+				t.Errorf("docker-args: GOFLAGS = %q, want %q", flags, c.want)
+			}
+		})
+	}
+}
+
+// The flag is there for this: two checkouts of one commit get the same cache entries.
+func TestHookTrimpathSharesTheGoCacheBetweenDirectories(t *testing.T) {
+	built := func(flags []string) bool {
+		cache := t.TempDir()
+		var out []byte
+		for range 2 {
+			dir := hookJob(t, "go.mod")
+			os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n\ngo 1.24\n"), 0o644)
+			os.WriteFile(filepath.Join(dir, "m.go"), []byte("package m\n\nfunc F() int { return 1 }\n"), 0o644)
+			env, _, _ := evalHook(t, append([]string{"env", "--server", "http://silo:1", "--silo-bin", "/no/such/silo"}, flags...), "GOFLAGS")
+			c := exec.Command("go", "build", "-v", ".")
+			c.Dir = dir
+			c.Env = append(os.Environ(), "GOFLAGS="+env["GOFLAGS"], "GOCACHE="+cache, "GOWORK=off", "GOTOOLCHAIN=local")
+			var err error
+			if out, err = c.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		}
+		return strings.Contains(string(out), "example.com/m") // -v names what is compiled, not what comes from the cache
+	}
+	if !built(nil) {
+		t.Error("the second directory had hits without -trimpath: the flag has no use")
+	}
+	if built([]string{"--trimpath"}) {
+		t.Error("the second directory was compiled again with --trimpath")
+	}
+}
+
+// As in the documentation, with an argument after them that must arrive as it is.
+const buildxSet = `eval "set -- $(silo hook buildx-args)" && docker buildx build "$@" 'a  b'`
+
+func buildxWant(goProxy, npm string) []string {
+	want := []string{"build"}
+	if goProxy != "" {
+		want = append(want, "--build-arg", "GOPROXY="+goProxy+"|https://proxy.golang.org,direct")
+	}
+	if npm != "" {
+		want = append(want, "--build-arg", "npm_config_registry="+npm, "--build-arg", "BUN_INSTALL_REGISTRY="+npm, "--build-arg", "YARN_NPM_REGISTRY_SERVER="+npm)
+		if strings.HasPrefix(npm, "http://") {
+			want = append(want, "--build-arg", "YARN_UNSAFE_HTTP_WHITELIST=127.0.0.1")
+		}
+	}
+	return append(want, "a  b")
+}
+
+func TestHookBuildxArgs(t *testing.T) {
+	npm, _ := answering(t, "/-/ping", 200)
+	goProxy, _ := answering(t, "/healthz", 200)
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	for name, c := range map[string]struct {
+		args            []string
+		wantGo, wantNpm string
+	}{
+		"both":            {[]string{"--go-proxy", goProxy + "/", "--npm-proxy", npm + "/"}, goProxy, npm},
+		"go":              {[]string{"--go-proxy", goProxy}, goProxy, ""},
+		"npm":             {[]string{"--npm-proxy", npm}, "", npm},
+		"go is down":      {[]string{"--go-proxy", down.URL, "--npm-proxy", npm}, "", npm},
+		"npm is down":     {[]string{"--go-proxy", goProxy, "--npm-proxy", down.URL}, goProxy, ""},
+		"npm is no URL":   {[]string{"--go-proxy", goProxy, "--npm-proxy", "verdaccio:4873"}, goProxy, ""},
+		"npm credentials": {[]string{"--go-proxy", goProxy, "--npm-proxy", strings.Replace(npm, "//", "//ci:s3cret@", 1)}, goProxy, ""},
+		"token in a path": {[]string{"--go-proxy", goProxy + "/" + hookToken, "--npm-proxy", npm}, "", npm},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hookJob(t) // no go.mod or package.json: a monorepo has them further down
+			argv, out, errs := hookArgv(t, "buildx-args", buildxSet, c.args...)
+			if want := buildxWant(c.wantGo, c.wantNpm); !slices.Equal(argv, want) {
+				t.Errorf("got  %q\nwant %q\n%s", argv, want, errs)
+			}
+			if strings.Contains(out+errs, "s3cret") {
+				t.Errorf("shows the password: %s%s", out, errs)
+			}
+			// neither a pool server nor a token is needed
+			t.Setenv("CI_JOB_TOKEN", "")
+			os.Unsetenv("CI_JOB_TOKEN")
+			os.Unsetenv("SILO_URL")
+			if name != "token in a path" {
+				var again, errb bytes.Buffer
+				cmdHook(append([]string{"buildx-args"}, c.args...), &again, &errb)
+				if again.String() != out {
+					t.Errorf("without a token: %q, with one: %q", again.String(), out)
+				}
+			}
+		})
+	}
+}
+
+func TestHookBuildxArgsOverTLS(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	old := http.DefaultTransport
+	http.DefaultTransport = ts.Client().Transport
+	defer func() { http.DefaultTransport = old }()
+	hookJob(t)
+	if argv, _, errs := hookArgv(t, "buildx-args", buildxSet, "--npm-proxy", ts.URL); !slices.Equal(argv, buildxWant("", ts.URL)) {
+		t.Errorf("%q %s", argv, errs)
+	}
+}
+
+// With the runner's pre_build_script GOPROXY and the like are set already, but no build sees the job's environment.
+func TestHookBuildxArgsAfterHookEnv(t *testing.T) {
+	hookJob(t, "go.mod", "package.json")
+	npm, _ := answering(t, "/-/ping", 200)
+	goProxy, _ := answering(t, "/healthz", 200)
+	t.Setenv("SILO_GO_PROXY", goProxy)
+	t.Setenv("SILO_NPM_PROXY", npm)
+	vars := []string{"GOPROXY", "npm_config_registry", "YARN_NPM_REGISTRY_SERVER", "YARN_UNSAFE_HTTP_WHITELIST", "BUN_INSTALL_REGISTRY"}
+	env, _, _ := evalHook(t, []string{"env", "--server", "http://silo:1"}, vars...)
+	for _, k := range vars {
+		if env[k] == "" {
+			t.Fatalf("hook env did not set %s", k)
+		}
+		t.Setenv(k, env[k])
+	}
+	if argv, _, errs := hookArgv(t, "buildx-args", buildxSet); !slices.Equal(argv, buildxWant(goProxy, npm)) {
+		t.Errorf("%q %s", argv, errs)
+	}
+}
+
+func TestHookBuildxArgsKeepsTheProjectsRegistry(t *testing.T) {
+	npm, asked := answering(t, "/-/ping", 200)
+	goProxy, _ := answering(t, "/healthz", 200)
+	for file, text := range map[string]string{".npmrc": "registry=https://npm.example.com/\n", ".yarnrc": "registry \"https://npm.example.com\"\n",
+		".yarnrc.yml": "npmRegistryServer: https://npm.example.com\n", "bunfig.toml": "[install]\nregistry = \"https://npm.example.com\"\n"} {
+		dir := hookJob(t)
+		os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644)
+		t.Setenv("CI_PROJECT_DIR", "")
+		argv, _, _ := hookArgv(t, "buildx-args", buildxSet, "--dir", dir, "--go-proxy", goProxy, "--npm-proxy", npm)
+		if !slices.Equal(argv, buildxWant(goProxy, "")) || asked.Load() != 0 {
+			t.Errorf("%s: %q", file, argv)
+		}
+	}
+}
+
+func TestHookBuildxArgsPrintsNothingWithoutAProxy(t *testing.T) {
+	hookJob(t, "go.mod", "package.json")
+	t.Setenv("GOPROXY", "https://ci:s3cret@goproxy.example.com") // the job's own is not for the image history
+	for _, args := range [][]string{nil, {"--nope"}, {"--help"}} {
+		argv, out, errs := hookArgv(t, "buildx-args", buildxSet, args...)
+		if out != "" || !slices.Equal(argv, buildxWant("", "")) || strings.Contains(errs, "hook_unknown_command") {
+			t.Errorf("%v: %q %q %s", args, out, argv, errs)
+		}
+	}
+}
+
+func TestHookBuildxArgsAsksBothProxiesAtOnce(t *testing.T) {
+	hookJob(t)
+	stop := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	defer hang.Close()
+	defer close(stop)
+	var out, errb bytes.Buffer
+	start := time.Now()
+	cmdHook([]string{"buildx-args", "--go-proxy", hang.URL, "--npm-proxy", hang.URL}, &out, &errb)
+	if d := time.Since(start); d > hookProbeTimeout*18/10 {
+		t.Errorf("took %s", d)
+	}
+	if out.Len() != 0 || strings.Count(errb.String(), "hook_proxy_skipped") != 2 {
+		t.Errorf("%q %s", out.String(), errb.String())
 	}
 }
