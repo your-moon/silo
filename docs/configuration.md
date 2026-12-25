@@ -126,6 +126,7 @@ never proposed.
 | `databases.postgres.max_templates` | `64` | The idlest template goes first when more exist. `-1` is no limit: only RAM evicts (above 90% of `tmpfs_size`). |
 | `databases.postgres.max_leases` | `32` | Live leases per host; more get "lease limit reached". |
 | `databases.postgres.port` | `54329` | Port on 127.0.0.1 and the Docker bridge. |
+| `databases.postgres.spares` | `2` | Ready copies kept per template leased in the last 24 hours, 0 to 8: as many jobs at once get a database by a rename (about 1 ms). Each takes the RAM of its template and counts against `max_leases`. `0` keeps none. |
 
 ### Build cache and Gradle
 
@@ -134,6 +135,7 @@ never proposed.
 | `build_cache` | off | On the pool server: the remote build cache store. See [build-cache.md](build-cache.md). Its directory is added as a `clean: true`, `evict: files` job cache unless `caches` already lists that path. |
 | `build_cache.dir` | none | Clean absolute directory the server writes to. |
 | `build_cache.max_entry` | `100MiB` | Size cap of one entry. |
+| `build_cache.max_size` | none | Size cap of the whole store on disk, for example `50GiB`. Over it the server deletes the least recently used entries until 85% of it is left. Unset or `0B`: no cap, only `silo apply` frees the store. |
 | `gradle_ro_cache` | off | On a host: keep a read-only Gradle dependency cache (`GRADLE_RO_DEP_CACHE`) built from its Gradle homes. |
 | `gradle_ro_cache.from` | none | Absolute globs of Gradle user homes (at least one). |
 | `gradle_ro_cache.to` | none | Clean absolute directory the apply unit may write. It is added to the unit's writable roots. |

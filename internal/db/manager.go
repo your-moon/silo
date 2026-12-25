@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -70,10 +71,25 @@ type Settings struct {
 	DefaultTTL   time.Duration // default 2h
 	MaxTTL       time.Duration // default 24h
 	BuildTimeout time.Duration // how long a builder may take before its build is dropped, default 20m
-	// NoSpare turns the warm spare off. SpareWindow is how long after its last lease a template keeps one
-	// (default 24h).
+	// Spares is how many ready copies a recently leased template keeps, so as many leases at once take milliseconds:
+	// nil = DefaultSpares, 0 = none, and NoSpare = none whatever Spares says. SpareWindow is how long after its last
+	// lease a template keeps them (default 24h).
+	Spares      *int
 	NoSpare     bool
 	SpareWindow time.Duration
+}
+
+// DefaultSpares is how many spares a template keeps when Settings does not say.
+const DefaultSpares = 2
+
+func (s *Settings) spares() int {
+	switch {
+	case s.NoSpare:
+		return 0
+	case s.Spares == nil:
+		return DefaultSpares
+	}
+	return max(0, *s.Spares)
 }
 
 func (s *Settings) fill() {
@@ -121,7 +137,7 @@ type Manager struct {
 	builds    map[string]*build // by full key
 	byID      map[string]*build
 	reserved  map[string]bool // lease and spare names being created or taken in this process
-	refilling map[string]bool // key12 of the templates whose spare is being made
+	refilling map[string]bool // key12 of the templates whose spares are being made; true = leased from again meanwhile
 	bg        sync.WaitGroup  // background work: refills and template bookkeeping
 
 	kickc chan struct{} // coalesced "the status changed" signal; a goroutine writes it, never the request
@@ -169,7 +185,7 @@ type LeaseResult struct {
 	Leases   []Lease `json:"leases,omitempty"`
 	Hit      bool    `json:"hit"`
 	WaitedMS int64   `json:"waited_ms,omitempty"`
-	CopyMS   int64   `json:"copy_ms,omitempty"` // time the engine took to copy the template(s) or rename the spare
+	CopyMS   int64   `json:"copy_ms,omitempty"` // time the engine took to copy the template(s) or rename the spare(s)
 	Spare    bool    `json:"spare,omitempty"`   // the first lease was a ready spare
 	BuildMS  int64   `json:"build_ms,omitempty"`
 }
@@ -302,18 +318,17 @@ func hasTemplate(rows []Row, name string) bool {
 	return false
 }
 
-// leaseFromTemplate hands out req.N databases in the lowest free slots: the first from the key's ready spare
-// when there is one (a rename, milliseconds), every other one, and the first when there is no spare, as a copy
-// of the template. It is called with m.mu held and rows (without sizes) read under that same hold, and it
-// releases the lock itself once the names are reserved: a snapshot taken outside the lock can miss a slot
-// another lease finished creating a moment ago and hand out the same name twice.
+// leaseFromTemplate hands out req.N databases in the lowest free slots: from the key's ready spares as far as
+// there are any (a rename, milliseconds), the rest as copies of the template. It is called with m.mu held and
+// rows (without sizes) read under that same hold, and it releases the lock itself once the names are reserved: a
+// snapshot taken outside the lock can miss a slot another lease finished creating a moment ago and hand out the
+// same name twice.
 func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, buildMS int64, rows []Row) (LeaseResult, error) {
 	live, spares := 0, 0
 	exists := map[string]bool{}
-	var spare *Row
-	var others []string // spares that may be dropped to make room: not this lease's, not being made
+	var own, others []string // ready spares, not being made or taken: this key's, and the other templates'
 	k12 := Key12(req.Key)
-	for i, r := range rows {
+	for _, r := range rows {
 		if Ours(r.Name) {
 			exists[r.Name] = true
 		}
@@ -327,17 +342,16 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 			spares++
 			switch {
 			case m.reserved[r.Name]:
-			case KeyOf(r.Name) == k12 && spare == nil:
-				spare = &rows[i]
+			case KeyOf(r.Name) == k12:
+				own = append(own, r.Name)
 			default:
 				others = append(others, r.Name)
 			}
 		}
 	}
-	need := req.N
-	if spare != nil {
-		need-- // the spare is already counted
-	}
+	take := own[:min(len(own), req.N)]
+	others = append(others, own[len(take):]...) // last: this key's are the likeliest to be asked for next
+	need := req.N - len(take)                   // the spares taken are already counted
 	pending := len(m.reserved) - countIn(m.reserved, exists)
 	if m.Set.MaxLeases > 0 && live+spares+pending+need > m.Set.MaxLeases {
 		// spares go first: they are a guess, a lease is a job waiting
@@ -363,17 +377,17 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 		m.reserved[name] = true
 		names = append(names, name)
 	}
-	if spare != nil {
-		m.reserved[spare.Name] = true
+	for _, n := range take {
+		m.reserved[n] = true
 	}
 	m.mu.Unlock()
-	release := sync.OnceFunc(func() { // once: the refill may reserve the spare's name again right after
+	release := sync.OnceFunc(func() { // once: the refill may reserve a spare's name again right after
 		m.mu.Lock()
 		for _, n := range names {
 			delete(m.reserved, n)
 		}
-		if spare != nil {
-			delete(m.reserved, spare.Name)
+		for _, n := range take {
+			delete(m.reserved, n)
 		}
 		m.mu.Unlock()
 	})
@@ -385,9 +399,9 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 	var made []string // names created so far, dropped again when a later one fails
 	for i, name := range names {
 		meta := Meta{Kind: "lease", Key: req.Key, Project: req.Project, Holder: req.Holder, Created: now, Expires: now.Add(req.TTL)}
-		if i == 0 && spare != nil {
-			if err := m.Eng.Rename(ctx, spare.Name, name, meta.comment()); err == nil {
-				res.Spare = true
+		if i < len(take) {
+			if err := m.Eng.Rename(ctx, take[i], name, meta.comment()); err == nil {
+				res.Spare = res.Spare || i == 0
 				made = append(made, name)
 				res.Leases = append(res.Leases, Lease{DB: name, Expires: meta.Expires})
 				continue
@@ -411,7 +425,7 @@ func (m *Manager) leaseFromTemplate(ctx context.Context, req LeaseRequest, build
 }
 
 // afterLease is the work a lease does not wait for: the template remembers its use (the page and the ranking
-// read it) and the key's spare is made again.
+// read it) and the key's spares are made up again.
 func (m *Manager) afterLease(req LeaseRequest, rows []Row, now time.Time) {
 	var tpl *Meta
 	for _, r := range rows {
@@ -436,92 +450,123 @@ func (m *Manager) afterLease(req LeaseRequest, rows []Row, now time.Time) {
 // WaitIdle blocks until the background work of finished leases is done (tests, shutdown).
 func (m *Manager) WaitIdle() { m.bg.Wait() }
 
-// refill makes the key's spare when it has none, its template was leased within SpareWindow, there is room
-// among max_leases (a spare counts as a lease) and the tmpfs stays under its high-water mark. At most one
-// spare per template, one refill at a time per template.
+// refill makes the key's spares up to the number in the settings, one after the other, as long as makeSpare finds
+// room. One refill at a time per template: a lease that ends meanwhile only marks that it took one, and the
+// running refill looks again before it ends.
 func (m *Manager) refill(ctx context.Context, key, project string) {
-	if m.Set.NoSpare {
+	if m.Set.spares() == 0 {
 		return
 	}
 	k12 := Key12(key)
 	m.mu.Lock()
-	if m.refilling[k12] {
+	defer m.mu.Unlock()
+	if _, running := m.refilling[k12]; running {
+		m.refilling[k12] = true
+		return
+	}
+	defer delete(m.refilling, k12)
+	for again := true; again; again = m.refilling[k12] {
+		m.refilling[k12] = false
 		m.mu.Unlock()
-		return
+		for m.makeSpare(ctx, key, project) {
+		}
+		m.mu.Lock()
 	}
-	m.refilling[k12] = true
-	m.mu.Unlock()
-	defer func() { m.mu.Lock(); delete(m.refilling, k12); m.mu.Unlock() }()
+}
 
-	rows, err := m.Eng.Rows(ctx)
+// makeSpare makes one more spare of the key and reports whether it did. It does not when the key has enough, when
+// its template was not leased within SpareWindow, when max_leases is reached (a spare counts as a lease), or when the
+// copy would take the tmpfs above its high-water mark.
+func (m *Manager) makeSpare(ctx context.Context, key, project string) bool {
+	sized, err := m.Eng.Rows(ctx) // before the lock: measuring takes a while
 	if err != nil {
-		return
+		return false
 	}
-	now := m.Now()
 	var tpl *Row
-	live, spares := 0, 0
 	var used int64
-	exists := map[string]bool{}
-	for i, r := range rows {
+	size := map[string]int64{}
+	for i, r := range sized {
 		if !Ours(r.Name) {
 			continue
 		}
-		exists[r.Name] = true
+		size[r.Name] = r.Size
 		used += r.Size
-		if r.Meta == nil {
-			continue
-		}
-		switch {
-		case r.Meta.Kind == "template" && r.Name == TemplateName(key):
-			tpl = &rows[i]
-		case r.Meta.Kind == "lease":
-			live++
-		case r.Meta.Kind == "spare":
-			spares++
-			if KeyOf(r.Name) == k12 {
-				return // it has one
-			}
+		if r.Meta != nil && r.Meta.Kind == "template" && r.Name == TemplateName(key) {
+			tpl = &sized[i]
 		}
 	}
-	if tpl == nil || tpl.IsTemplate == false {
-		return
+	if tpl == nil || !tpl.IsTemplate {
+		return false
 	}
+	now := m.Now()
 	last := tpl.Meta.LastLease
 	if last.IsZero() {
 		last = tpl.Meta.Created
 	}
 	if now.Sub(last) > m.Set.SpareWindow {
-		return
+		return false
 	}
+
+	// Who exists is read again under the lock, as a lease does, so that refills of several templates at once do not
+	// each count the same free place as theirs.
 	m.mu.Lock()
-	pending := len(m.reserved) - countIn(m.reserved, exists)
-	if m.Set.MaxLeases > 0 && live+spares+pending+1 > m.Set.MaxLeases {
+	rows, err := m.Eng.Names(ctx)
+	if err != nil {
 		m.mu.Unlock()
-		return
+		return false
 	}
-	if m.Set.TmpfsBytes > 0 && float64(used+tpl.Size) > HighWater*float64(m.Set.TmpfsBytes) {
-		m.mu.Unlock()
-		return
-	}
-	name := ""
-	for n := 0; n < 1000; n++ {
-		if c := SpareName(key, n); !exists[c] && !m.reserved[c] {
-			name = c
-			break
+	live, spares, ready := 0, 0, 0
+	exists := map[string]bool{}
+	for _, r := range rows {
+		if !Ours(r.Name) {
+			continue
+		}
+		exists[r.Name] = true
+		if r.Meta == nil {
+			continue
+		}
+		switch r.Meta.Kind {
+		case "lease":
+			live++
+		case "spare":
+			spares++
+			if KeyOf(r.Name) == Key12(key) && !m.reserved[r.Name] { // a reserved one is being taken by a lease
+				ready++
+			}
 		}
 	}
-	if name == "" {
-		m.mu.Unlock()
-		return
+	// A copy that was not there to be measured, or is still being made, will take what its template takes.
+	unmeasured := maps.Clone(m.reserved)
+	maps.Copy(unmeasured, exists)
+	for name := range unmeasured {
+		if _, ok := size[name]; !ok {
+			used += size[TemplateName(KeyOf(name))]
+		}
 	}
+	pending := len(m.reserved) - countIn(m.reserved, exists)
+	if ready >= m.Set.spares() ||
+		m.Set.MaxLeases > 0 && live+spares+pending+1 > m.Set.MaxLeases ||
+		m.Set.TmpfsBytes > 0 && float64(used+tpl.Size) > HighWater*float64(m.Set.TmpfsBytes) {
+		m.mu.Unlock()
+		return false
+	}
+	n := 0
+	for exists[SpareName(key, n)] || m.reserved[SpareName(key, n)] {
+		n++
+	}
+	name := SpareName(key, n)
 	m.reserved[name] = true
 	m.mu.Unlock()
-	defer func() { m.mu.Lock(); delete(m.reserved, name); m.mu.Unlock() }()
 	meta := Meta{Kind: "spare", Key: key, Project: project, Created: now}
-	if err := m.Eng.CreateFromTemplate(ctx, name, TemplateName(key), meta.comment()); err != nil {
-		return
+	err = m.Eng.CreateFromTemplate(ctx, name, TemplateName(key), meta.comment())
+	m.mu.Lock()
+	delete(m.reserved, name)
+	m.mu.Unlock()
+	if err != nil {
+		return false
 	}
 	m.changed(ctx)
+	return true
 }
 
 func countIn(res map[string]bool, exists map[string]bool) int {
@@ -633,8 +678,8 @@ func (m *Manager) Sweep(ctx context.Context) (SweepReport, error) {
 	return rep, errors.Join(errs...)
 }
 
-// staleSpares drops the spares nobody will take: the template is gone, or it was last leased (or built) more
-// than SpareWindow ago.
+// staleSpares drops the spares nobody will take: the template is gone, it was last leased (or built) more than
+// SpareWindow ago, or it has more of them than the settings ask for (a daemon restarted with fewer).
 func (m *Manager) staleSpares(ctx context.Context, rows []Row, now time.Time) []string {
 	tpl := map[string]*Meta{}
 	for _, r := range rows {
@@ -643,6 +688,7 @@ func (m *Manager) staleSpares(ctx context.Context, rows []Row, now time.Time) []
 		}
 	}
 	var gone []string
+	kept := map[string]int{}
 	for _, r := range rows {
 		if r.Meta == nil || r.Meta.Kind != "spare" || !Ours(r.Name) {
 			continue
@@ -662,7 +708,11 @@ func (m *Manager) staleSpares(ctx context.Context, rows []Row, now time.Time) []
 			}
 			stale = now.Sub(last) > m.Set.SpareWindow
 		}
-		if stale && m.Eng.Drop(ctx, r.Name) == nil {
+		if !stale && kept[KeyOf(r.Name)] < m.Set.spares() {
+			kept[KeyOf(r.Name)]++
+			continue
+		}
+		if m.Eng.Drop(ctx, r.Name) == nil {
 			gone = append(gone, r.Name)
 		}
 	}

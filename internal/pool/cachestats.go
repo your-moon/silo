@@ -29,13 +29,24 @@ const (
 type cacheStats struct {
 	BuildCache []buildcache.ProtoStats `json:"build_cache"`
 	Memo       []memo.Stats            `json:"memo"`
+
+	BuildCacheProjects []buildcache.ProjectStats `json:"build_cache_projects,omitempty"` // BuildCache per project
+}
+
+// ownCacheStats are the numbers of this server itself.
+func (s *Server) ownCacheStats() cacheStats {
+	out := cacheStats{BuildCache: s.buildCacheStats(), Memo: s.Memo.Store.AllStats()}
+	if s.BuildCache != nil {
+		out.BuildCacheProjects = s.BuildCache.Store.ProjectStats()
+	}
+	return out
 }
 
 // apiCacheStats gives this server's own numbers and never those of CacheStatsFrom, so two servers that name each other
 // do not hand the same ones back and forth. Like /api/v1/hosts and /metrics it knows no ui_projects: the server that
 // shows them applies its own.
 func (s *Server) apiCacheStats(w http.ResponseWriter, r *http.Request) {
-	out := cacheStats{BuildCache: s.buildCacheStats(), Memo: s.Memo.Store.AllStats()}
+	out := s.ownCacheStats()
 	if out.BuildCache == nil {
 		out.BuildCache = []buildcache.ProtoStats{}
 	}
@@ -47,10 +58,10 @@ func (s *Server) apiCacheStats(w http.ResponseWriter, r *http.Request) {
 
 // shownCacheStats is what the pages show: this server's own numbers, and those of CacheStatsFrom where it has none.
 func (s *Server) shownCacheStats() cacheStats {
-	out := cacheStats{BuildCache: s.buildCacheStats(), Memo: s.Memo.Store.AllStats()}
+	out := s.ownCacheStats()
 	if up := s.upstream.Load(); up != nil {
 		if s.BuildCache == nil {
-			out.BuildCache = up.BuildCache
+			out.BuildCache, out.BuildCacheProjects = up.BuildCache, up.BuildCacheProjects
 		}
 		if len(out.Memo) == 0 {
 			out.Memo = up.Memo

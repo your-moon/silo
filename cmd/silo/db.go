@@ -64,7 +64,7 @@ func cmdDBServe(args []string) error {
 	eng := db.NewDockerEngine(scan.SocketPath(), set, filepath.Join(store.Dir, "db-postgres.pass"))
 	eng.NoBridge = *noBridge
 	sink := &db.FileSink{Dir: store.Dir}
-	m := db.NewManager(eng, db.Settings{Image: set.Image, TmpfsBytes: set.TmpfsBytes, MaxTemplates: set.MaxTemplates, MaxLeases: set.MaxLeases}, sink)
+	m := db.NewManager(eng, db.Settings{Image: set.Image, TmpfsBytes: set.TmpfsBytes, MaxTemplates: set.MaxTemplates, MaxLeases: set.MaxLeases, Spares: &set.Spares}, sink)
 	l, err := db.Listen(path, *group)
 	if err != nil {
 		return err
@@ -76,7 +76,7 @@ func cmdDBServe(args []string) error {
 	if set.MaxTemplates <= 0 {
 		tplLimit = "RAM-limited templates"
 	}
-	fmt.Fprintf(os.Stderr, "silo db serve: %s on %s, tmpfs %s, %s and %d leases\n", set.Image, path, units.Human(set.TmpfsBytes), tplLimit, set.MaxLeases)
+	fmt.Fprintf(os.Stderr, "silo db serve: %s on %s, tmpfs %s, %s and %d leases, %d spare(s) per template\n", set.Image, path, units.Human(set.TmpfsBytes), tplLimit, set.MaxLeases, set.Spares)
 	return (&db.Server{M: m, Log: os.Stderr}).Serve(ctx, l, *sweep)
 }
 

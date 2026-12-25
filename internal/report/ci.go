@@ -1,13 +1,17 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/your-moon/silo/internal/buildcache"
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/plan"
@@ -95,6 +99,60 @@ type ciPage struct {
 	HostLines []hostCI
 	Prewarm   []prewarmView
 	Any       bool
+}
+
+// buildCacheProjRow is one protocol of one project's build cache. Project is its path, with " (branch)" behind it for
+// what its other branches and merge requests stored, or the store's own name for it when no job on record says the path.
+type buildCacheProjRow struct {
+	Project, Link string
+
+	Proto, Entries, Size, Hits, Misses, Rate, Puts, Rejected string
+}
+
+var cacheNamespace = regexp.MustCompile(`^p([0-9]+)(_branch)?$`)
+
+// namespaceProject is the GitLab project a build cache namespace belongs to, 0 for a name that is not one of a project.
+func namespaceProject(ns string) (id int64, branch bool) {
+	m := cacheNamespace.FindStringSubmatch(ns)
+	if m == nil {
+		return 0, false
+	}
+	id, _ = strconv.ParseInt(m[1], 10, 64)
+	return id, m[2] != ""
+}
+
+func buildCacheProjects(in []buildcache.ProjectStats, hd []ci.HostData, gitlabURL string) []buildCacheProjRow {
+	paths := map[int64]string{}
+	seen := map[int64]time.Time{}
+	see := func(id int64, path string, t time.Time) { // the newest job knows the name of a project that was renamed
+		if id > 0 && path != "" && (paths[id] == "" || t.After(seen[id])) {
+			paths[id], seen[id] = path, t
+		}
+	}
+	for _, h := range hd {
+		for _, j := range h.Jobs {
+			see(j.ProjectID, j.Project, j.Time)
+		}
+		for _, j := range h.Running {
+			see(j.ProjectID, j.Project, j.Time)
+		}
+	}
+	in = slices.Clone(in)
+	slices.SortStableFunc(in, func(a, b buildcache.ProjectStats) int { return cmp.Compare(b.Bytes, a.Bytes) })
+	var out []buildCacheProjRow
+	for _, p := range in {
+		id, branch := namespaceProject(p.Namespace)
+		r := buildCacheProjRow{Project: p.Namespace, Link: projLink(gitlabURL, id), Proto: p.Proto, Entries: fmt.Sprint(p.Entries), Size: units.Human(p.Bytes),
+			Hits: fmt.Sprint(p.Hits), Misses: fmt.Sprint(p.Misses), Puts: fmt.Sprint(p.Puts), Rejected: fmt.Sprint(p.Rejected),
+			Rate: fmt.Sprintf("%.0f%%", 100*buildcache.ProtoStats{Hits: p.Hits, Misses: p.Misses}.HitRate())}
+		if path := paths[id]; path != "" {
+			if r.Project = path; branch {
+				r.Project += " (branch)"
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 func projLink(base string, id int64) string {

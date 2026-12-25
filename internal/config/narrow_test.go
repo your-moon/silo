@@ -179,7 +179,7 @@ var (
 		"guests": true, "vm_uuid": true, "guest_headroom": true, "services": true, "prewarm": true,
 	}
 	// databases.postgres fields: only image names something to execute
-	serverSettablePGKeys = map[string]bool{"tmpfs_size": true, "max_templates": true, "max_leases": true, "port": true}
+	serverSettablePGKeys = map[string]bool{"tmpfs_size": true, "max_templates": true, "max_leases": true, "port": true, "spares": true}
 )
 
 func yamlKeys(t reflect.Type) []string {

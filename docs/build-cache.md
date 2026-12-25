@@ -50,12 +50,20 @@ Server side, in the `silo.yaml` that `silo serve --config` reads (and in the hos
 host's own scan keeps the same item):
 
 ```yaml
-build_cache: {dir: /var/lib/silo/pool/buildcache, max_entry: 100MiB}
+build_cache: {dir: /var/lib/silo/pool/buildcache, max_entry: 100MiB, max_size: 50GiB}
 ```
 
 `dir` must be writable by the service (the shipped unit allows `/var/lib/silo`). It is added as a `clean: true`,
 `evict: files` job cache (weight 4), so the normal plan frees it, oldest used first, when the disk is short.
 `fleet.yaml` needs `gitlab_url`, as for `silo memo`.
+
+**Size cap.** With `max_size` the server also bounds the store itself, without waiting for a disk to be short or for
+`silo apply` to run. When an upload takes the store over `max_size`, the server deletes the least recently used
+entries, of any project and protocol, until it is down to 85% of it. That happens in the background, at most once
+every 2 minutes, and no upload waits for it. Entries stored or read in the last 2 minutes are never deleted, so a
+burst of uploads can leave the store over the cap until an upload a few minutes later. The cap is on bytes on disk,
+after compression. Set it well above `max_entry`. Without it (the default) only the normal plan frees the store; with
+it that still works as before.
 
 Authentication is the job token, in whichever place the tool can put it: the Basic-auth password (the user name is
 anything), `Authorization: Bearer` or a `JOB-TOKEN` header. The server verifies it like
@@ -74,6 +82,11 @@ per protocol: entries and size on disk, hits, misses, hit rate and stores since 
 `p<id>_branch`) and `proto`. A lookup counts for the namespace of the job that asked, also when the default branch's
 entry answered it, so the hit rate of `p<id>_branch` is what the branches saw. Lookups with a token GitLab refused are
 only in the numbers per protocol.
+
+`GET /api/v1/cache-stats` has the per-project numbers too, as `build_cache_projects`: one object per namespace and
+protocol with entries, bytes, hits, misses, puts and rejected uploads. It names projects by namespace. The caches page's
+JSON shows a project's path instead, as `group/app` and `group/app (branch)`, once a job of it is on record, and under
+`ui_projects` only the team's own.
 
 **Compression.** An entry of 1 KiB or more is stored gzip-compressed when that makes it smaller; one that is
 compressed already (most Gradle, Turborepo and sccache entries) is stored as it is. It stays one file, which starts

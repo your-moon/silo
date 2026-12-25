@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/your-moon/silo/internal/buildcache"
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/config"
 	"github.com/your-moon/silo/internal/forecast"
@@ -315,6 +316,49 @@ func TestJobTimesAndCachesShowProjectsWarmthDuplicatesAndPrewarm(t *testing.T) {
 	}
 	if len(c.Prewarm) != 2 || c.Prewarm[0].State != "pulled in 41 s" || !c.Prewarm[1].Bad || c.Prewarm[1].State != "pull failed: pull access denied" {
 		t.Errorf("%+v", c.Prewarm)
+	}
+}
+
+func TestCachesShowTheBuildCachePerProject(t *testing.T) {
+	hd := []ci.HostData{{Name: "ci-1", Jobs: []jobs.Job{
+		{ID: 2, ProjectID: 7, Project: "kpi/backend", Time: now.Add(-time.Hour)},
+		{ID: 1, ProjectID: 7, Project: "kpi/old-name", Time: now.Add(-48 * time.Hour)}},
+		Running: []jobs.Taken{{ID: 3, ProjectID: 8, Project: "zebra/secret", Time: now}}}}
+	in := []buildcache.ProjectStats{
+		{Namespace: "p7", Proto: "go", Hits: 3, Misses: 1, Puts: 2, Rejected: 1, Entries: 5, Bytes: 1 << 20},
+		{Namespace: "p7_branch", Proto: "go", Bytes: 3 << 20},
+		{Namespace: "p8", Proto: "gradle", Bytes: 2 << 20},
+		{Namespace: "p99", Proto: "go", Bytes: 10},
+		{Namespace: "stray", Proto: "go", Bytes: 5},
+	}
+	names := func(pg CachesPage) string {
+		var out []string
+		for _, r := range pg.BuildCacheProjects {
+			out = append(out, r.Project+"="+r.Proto)
+		}
+		return strings.Join(out, ", ")
+	}
+	pg := Caches(now, FleetOpts{GitLab: "https://gitlab.example.com", CI: hd, BuildCacheProjects: in})
+	if got := names(pg); got != "kpi/backend (branch)=go, zebra/secret=gradle, kpi/backend=go, p99=go, stray=go" {
+		t.Errorf("the largest first, by path where a job says it: %s", got)
+	}
+	if r := pg.BuildCacheProjects[2]; r != (buildCacheProjRow{Project: "kpi/backend", Link: "https://gitlab.example.com/projects/7", Proto: "go",
+		Entries: "5", Size: "1.0 MiB", Hits: "3", Misses: "1", Rate: "75%", Puts: "2", Rejected: "1"}) {
+		t.Errorf("%+v", r)
+	}
+	if in[0].Namespace != "p7" {
+		t.Error("the caller's list was sorted in place")
+	}
+
+	// One team: neither another's project nor one that nobody has named.
+	own := NewOwn(func(p string) bool { return strings.HasPrefix(p, "kpi/") }, hd, nil)
+	pg = Caches(now, FleetOpts{CI: own.Only(hd), BuildCacheProjects: own.BuildCacheProjects(in)})
+	if got := names(pg); got != "kpi/backend (branch)=go, kpi/backend=go" {
+		t.Errorf("under ui_projects: %s", got)
+	}
+	var all *Own
+	if got := all.BuildCacheProjects(in); len(got) != len(in) {
+		t.Errorf("without ui_projects everything shows: %+v", got)
 	}
 }
 

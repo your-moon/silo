@@ -177,3 +177,40 @@ func TestServeAsksForCacheStats(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestCacheStatsPerProject(t *testing.T) {
+	up, upTS := mainServer(t)
+	for _, ns := range []string{"p5", "p5_branch"} {
+		if err := up.BuildCache.Store.Put(ns, "go", strings.Repeat("cd", 16), strings.NewReader("blob"), 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, body := get(t, upTS, "/api/v1/cache-stats")
+	var got cacheStats
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range got.BuildCacheProjects {
+		names = append(names, p.Namespace+"/"+p.Proto)
+	}
+	if strings.Join(names, " ") != "5/gradle p5/go p5_branch/go" || got.BuildCacheProjects[1].Bytes != 4 || got.BuildCacheProjects[1].Puts != 1 {
+		t.Fatalf("%s", body)
+	}
+
+	// A server without a store of its own shows those of the one it asks; one with a store shows its own.
+	s, _ := pageServer(t, upTS.URL, "")
+	if got := s.shownCacheStats().BuildCacheProjects; got != nil {
+		t.Errorf("nothing was asked yet: %+v", got)
+	}
+	own, _ := mainServer(t)
+	own.CacheStatsFrom = upTS.URL
+	for srv, want := range map[*Server]int{s: 3, own: 1} {
+		if err := srv.pullCacheStats(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := srv.shownCacheStats().BuildCacheProjects; len(got) != want {
+			t.Errorf("want %d rows: %+v", want, got)
+		}
+	}
+}

@@ -366,9 +366,27 @@ func TestBuildCacheIsACleanFilesCacheItemNarrowedByTheLocalFile(t *testing.T) {
 	if err != nil || len(own.Caches) != 1 || own.Caches[0].Name != "mine" || own.Caches[0].Evict != "" {
 		t.Fatalf("own %+v %v", own.Caches, err)
 	}
-	for _, bad := range []string{"build_cache: {dir: relative}", "build_cache: {dir: /}", "build_cache: {dir: /x, max_entry: lots}", "build_cache: {max_entry: 1MiB}"} {
+	for _, bad := range []string{"build_cache: {dir: relative}", "build_cache: {dir: /}", "build_cache: {dir: /x, max_entry: lots}", "build_cache: {max_entry: 1MiB}",
+		"build_cache: {dir: /x, max_size: lots}", "build_cache: {dir: /x, max_size: 50}", "build_cache: {dir: /x, max_size: -5GiB}", "build_cache: {dir: /x, max_sise: 5GiB}"} {
 		if _, err := Parse([]byte(bad), true); err == nil {
 			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestBuildCacheMaxSizeIsOffUnlessSet(t *testing.T) {
+	for y, want := range map[string]int64{
+		"mode: observe\n":                           0,
+		"build_cache: {dir: /x}\n":                  0,
+		"build_cache: {dir: /x, max_size: 0B}\n":    0,
+		"build_cache: {dir: /x, max_size: 50GiB}\n": 50 << 30,
+	} {
+		c, err := Parse([]byte(y), true)
+		if err != nil {
+			t.Fatalf("%q: %v", y, err)
+		}
+		if got := c.BuildCacheMaxSize(); got != want {
+			t.Errorf("%q: %d, want %d", y, got, want)
 		}
 	}
 }

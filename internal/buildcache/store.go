@@ -5,7 +5,8 @@
 // (p<project id>), so one project never reads another's entries. Writes go to a temporary file in the target
 // directory and are renamed into place, so a reader sees a whole entry or none. A hit touches the entry's
 // mtime: the store lives on a noatime mount and eviction (evict: files) goes by use. An entry that shrinks is
-// stored gzip-compressed in the same one file (see compress.go).
+// stored gzip-compressed in the same one file (see compress.go). With MaxSize set the store also bounds itself:
+// see Trim.
 package buildcache
 
 import (
@@ -48,6 +49,7 @@ type nsProto struct{ ns, proto string }
 type Store struct {
 	Dir      string
 	MaxEntry int64
+	MaxSize  int64 // cap on the bytes on disk of all entries, kept by Trim; 0 = no cap. Set it before the store is used
 	Now      func() time.Time
 
 	mu      sync.Mutex
@@ -55,6 +57,9 @@ type Store struct {
 	use     map[nsProto]usage // from the last walk, kept up to date by Put
 	usedA   time.Time
 	walking bool
+
+	trimming bool // at most one Trim at a time
+	trimmedA time.Time
 }
 
 // usage is what a protocol of a namespace takes on disk: bytes as stored, so after compression.
@@ -281,6 +286,7 @@ func plainCopy(dir, path string) (*os.File, error) {
 func (s *Store) recordPutUsage(k nsProto, newSize int64, hadOld bool, oldSize int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.trimIfDue()
 	if s.use == nil {
 		return
 	}
@@ -389,10 +395,13 @@ func (s *Store) rows() []ProjectStats {
 		}
 	} else if !s.walking && s.Now().Sub(s.usedA) >= usageEvery {
 		s.walking = true
+		from := s.usedA
 		go func() {
 			u := s.walk()
 			s.mu.Lock()
-			s.use, s.usedA, s.walking = u, s.Now(), false
+			if s.walking = false; s.usedA.Equal(from) { // else a Trim counted after this walk began
+				s.use, s.usedA = u, s.Now()
+			}
 			s.mu.Unlock()
 		}()
 	}
@@ -412,6 +421,132 @@ func (s *Store) rows() []ProjectStats {
 		out = append(out, r)
 	}
 	return out
+}
+
+const (
+	trimEvery   = 2 * time.Minute // Puts start a Trim at most this often
+	trimProtect = 2 * time.Minute // an entry stored or read this recently is never trimmed
+)
+
+// trimIfDue starts a Trim in the background when the store is over MaxSize, or when nobody has counted it yet (the
+// first Put after a start). Called with s.mu held; the Put does not wait for the Trim.
+func (s *Store) trimIfDue() {
+	if s.MaxSize <= 0 || s.trimming || !s.trimmedA.IsZero() && s.Now().Sub(s.trimmedA) < trimEvery {
+		return
+	}
+	if s.use != nil {
+		var total int64
+		for _, u := range s.use {
+			total += u.bytes
+		}
+		if total <= s.MaxSize {
+			return
+		}
+	}
+	s.trimming = true
+	go s.trim()
+}
+
+// Trim deletes the least recently used entries, whoever's they are, when the store takes more than MaxSize on disk,
+// until it is down to 85% of it, so that the next Put does not start another. Entries used in the last 2 minutes and
+// uploads in progress stay, even if that leaves the store over the cap. It does nothing without a MaxSize or while
+// another Trim runs.
+func (s *Store) Trim() (evicted int, freedBytes int64) {
+	s.mu.Lock()
+	if s.MaxSize <= 0 || s.trimming {
+		s.mu.Unlock()
+		return 0, 0
+	}
+	s.trimming = true
+	s.mu.Unlock()
+	return s.trim()
+}
+
+// trim is Trim for the one caller that has set s.trimming.
+func (s *Store) trim() (evicted int, freedBytes int64) {
+	type file struct {
+		path  string
+		k     nsProto
+		size  int64
+		mtime time.Time
+	}
+	var files []file
+	var total int64
+	use := map[nsProto]usage{}
+	now := s.Now()
+	s.eachEntry(func(k nsProto, path string, fi fs.FileInfo) {
+		u := use[k]
+		u.entries++
+		u.bytes += fi.Size()
+		use[k] = u
+		total += fi.Size()
+		if now.Sub(fi.ModTime()) >= trimProtect {
+			files = append(files, file{path, k, fi.Size(), fi.ModTime()})
+		}
+	})
+	if total > s.MaxSize {
+		sort.Slice(files, func(i, j int) bool { return files[i].mtime.Before(files[j].mtime) })
+		target := int64(0.85 * float64(s.MaxSize))
+		for _, f := range files {
+			if total <= target {
+				break
+			}
+			// Used or replaced since it was listed: it is not the oldest any more.
+			if fi, err := os.Lstat(f.path); err != nil || !fi.ModTime().Equal(f.mtime) {
+				continue
+			}
+			if os.Remove(f.path) != nil {
+				continue
+			}
+			evicted++
+			freedBytes += f.size
+			total -= f.size
+			u := use[f.k]
+			u.entries--
+			u.bytes -= f.size
+			use[f.k] = u
+		}
+	}
+	// Puts that finished during the walk may be missing from use. That is at most one walk's worth: every Trim and
+	// every walk of rows counts from the disk again.
+	s.mu.Lock()
+	s.use, s.usedA = use, s.Now()
+	s.trimmedA, s.trimming = s.usedA, false
+	s.mu.Unlock()
+	return evicted, freedBytes
+}
+
+// eachEntry calls f for every entry: the regular files at <dir>/<ns>/<proto>/<key[:2]>/<key>. Anything else under Dir
+// is not the store's, so Trim must never be given it.
+func (s *Store) eachEntry(f func(k nsProto, path string, fi fs.FileInfo)) {
+	nss, _ := os.ReadDir(s.Dir)
+	for _, ns := range nss {
+		if !ns.IsDir() || !reName.MatchString(ns.Name()) {
+			continue
+		}
+		protos, _ := os.ReadDir(filepath.Join(s.Dir, ns.Name()))
+		for _, pr := range protos {
+			if !pr.IsDir() || !reName.MatchString(pr.Name()) {
+				continue
+			}
+			dir := filepath.Join(s.Dir, ns.Name(), pr.Name())
+			shards, _ := os.ReadDir(dir)
+			for _, sh := range shards {
+				if !sh.IsDir() {
+					continue
+				}
+				keys, _ := os.ReadDir(filepath.Join(dir, sh.Name()))
+				for _, e := range keys {
+					if !ValidKey(e.Name()) || e.Name()[:2] != sh.Name() { // .tmp-* is no valid key
+						continue
+					}
+					if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+						f(nsProto{ns.Name(), pr.Name()}, filepath.Join(dir, sh.Name(), e.Name()), fi)
+					}
+				}
+			}
+		}
+	}
 }
 
 // walk counts entries and bytes per namespace and protocol: <dir>/<ns>/<proto>/<xx>/<key>.

@@ -2,8 +2,10 @@ package buildcache
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -279,5 +281,179 @@ func TestGradleBranchIsolation(t *testing.T) {
 	}
 	if c, b := req(t, "GET", u, "mrTok", ""); c != 200 || b != "untrusted-mr" {
 		t.Fatalf("MR should read its own branch override: %d %q", c, b)
+	}
+}
+
+// aged stores an entry of n bytes that was last used age ago.
+func aged(t *testing.T, s *Store, ns, proto, key string, n int, age time.Duration) string {
+	t.Helper()
+	p, err := s.path(ns, proto, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return agedFile(t, p, n, age)
+}
+
+func agedFile(t *testing.T, p string, n int, age time.Duration) string {
+	t.Helper()
+	if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func there(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+func TestTrimDeletesTheLeastRecentlyUsedDownTo85Percent(t *testing.T) {
+	s := NewStore(t.TempDir(), 1<<20)
+	s.MaxSize = 1000
+	// 12 entries of 100 bytes over two projects and two protocols, k00 the newest; stored in no order of age.
+	var paths []string
+	for i := range 12 {
+		ns, proto := []string{"p1", "p2_branch"}[i%2], []string{"go", "gradle"}[i/2%2]
+		paths = append(paths, aged(t, s, ns, proto, fmt.Sprintf("k%02d", (i*7)%12), 100, time.Duration(1+(i*7)%12)*time.Hour))
+	}
+	// What is not an entry is never counted nor deleted, however old.
+	dir := filepath.Dir(paths[0])
+	other := []string{agedFile(t, filepath.Join(dir, ".tmp-123"), 500, 99*time.Hour), agedFile(t, filepath.Join(s.Dir, "README.md"), 500, 99*time.Hour),
+		agedFile(t, filepath.Join(filepath.Dir(dir), "stray"), 500, 99*time.Hour), agedFile(t, filepath.Join(dir, "zz-not-in-its-shard"), 500, 99*time.Hour)}
+	if err := os.Symlink(other[1], filepath.Join(dir, "k0link")); err != nil {
+		t.Fatal(err)
+	}
+
+	n, freed := s.Trim()
+	if n != 4 || freed != 400 { // 1200 to at most 850
+		t.Fatalf("evicted %d, freed %d", n, freed)
+	}
+	for _, p := range paths {
+		if old := filepath.Base(p) >= "k08"; there(p) == old {
+			t.Errorf("%s: there=%v, the four oldest and only those must go", filepath.Base(p), there(p))
+		}
+	}
+	for _, p := range append(other, filepath.Join(dir, "k0link")) {
+		if !there(p) {
+			t.Errorf("%s is no entry and must stay", p)
+		}
+	}
+	var entries, bytes int64
+	for _, r := range s.ProjectStats() {
+		entries, bytes = entries+r.Entries, bytes+r.Bytes
+	}
+	if entries != 8 || bytes != 800 {
+		t.Errorf("the numbers on the page after a trim: %d entries, %d bytes", entries, bytes)
+	}
+	if n, freed := s.Trim(); n != 0 || freed != 0 {
+		t.Errorf("under the cap nothing goes: %d %d", n, freed)
+	}
+}
+
+func TestTrimIsOffWithoutMaxSizeAndNotBeforeTheCap(t *testing.T) {
+	for _, max := range []int64{0, 1000} { // 1000 bytes are not over 1000
+		s := NewStore(t.TempDir(), 1<<20)
+		s.MaxSize = max
+		for i := range 10 {
+			aged(t, s, "p1", "go", fmt.Sprintf("k%02d", i), 100, time.Hour)
+		}
+		if n, freed := s.Trim(); n != 0 || freed != 0 {
+			t.Errorf("max %d: evicted %d, freed %d", max, n, freed)
+		}
+	}
+}
+
+func TestTrimKeepsWhatWasUsedInTheLastTwoMinutes(t *testing.T) {
+	s := NewStore(t.TempDir(), 1<<20)
+	s.MaxSize = 100
+	old := aged(t, s, "p1", "go", "k-old", 100, 3*time.Minute)
+	read := aged(t, s, "p1", "go", "k-read", 100, 48*time.Hour)
+	recent := aged(t, s, "p1", "go", "k-recent", 100, time.Minute)
+	f, _, err := s.Open("p1", "go", "k-read") // a hit makes the oldest one the newest
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if n, freed := s.Trim(); n != 1 || freed != 100 || there(old) || !there(read) || !there(recent) {
+		t.Fatalf("evicted %d (%d bytes): old=%v read=%v recent=%v", n, freed, there(old), there(read), there(recent))
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("timed out: " + what)
+		}
+	}
+}
+
+func (s *Store) idle() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.trimming }
+
+// Nobody has opened a page here, so the store was never counted: the cap must hold all the same.
+func TestPutStartsATrimAndDoesNotWaitForIt(t *testing.T) {
+	s := NewStore(t.TempDir(), 1<<20)
+	s.MaxSize = 1000
+	for i := range 12 {
+		aged(t, s, "p1", "go", fmt.Sprintf("k%02d", i), 100, time.Duration(1+i)*time.Hour)
+	}
+	gate := make(chan struct{})
+	s.Now = func() time.Time { <-gate; return time.Now() } // the trim hangs on its first question
+	put := make(chan error, 1)
+	go func() { put <- s.Put("p1", "go", "new", strings.NewReader("x"), 1) }()
+	select {
+	case err := <-put:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		close(gate)
+		t.Fatal("the Put waited for the trim")
+	}
+	if s.idle() {
+		t.Fatal("the Put started no trim")
+	}
+	if n, _ := s.Trim(); n != 0 { // it would hang too, if it did not see the one that runs
+		t.Fatalf("two trims at once: %d", n)
+	}
+	close(gate)
+	waitFor(t, "the trim to end", s.idle)
+	if there(filepath.Join(s.Dir, "p1", "go", "k1", "k11")) || !there(filepath.Join(s.Dir, "p1", "go", "k0", "k00")) {
+		t.Error("the oldest entry must be gone and the newest kept")
+	}
+	if st := s.Stats(); len(st) != 1 || st[0].Bytes > 850 || st[0].Bytes < 700 {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestPutStartsATrimAtMostEveryTwoMinutes(t *testing.T) {
+	s := NewStore(t.TempDir(), 1<<20)
+	s.MaxSize = 1000
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	put := func(key string, n int) {
+		t.Helper()
+		body := make([]byte, n)
+		rand.Read(body) // does not shrink
+		if err := s.Put("p1", "go", key, bytes.NewReader(body), int64(n)); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the trim to end", s.idle)
+	}
+	put("a0", 10) // the first one counts the store
+	old := aged(t, s, "p1", "go", "old", 10, time.Hour)
+	put("a1", 900)
+	put("a2", 900)
+	if !there(old) {
+		t.Fatal("a second trim within two minutes")
+	}
+	now = now.Add(trimEvery)
+	put("a3", 10)
+	if there(old) {
+		t.Fatal("over the cap and two minutes on: the store must be trimmed")
 	}
 }

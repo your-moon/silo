@@ -197,6 +197,9 @@ type Config struct {
 type BuildCache struct {
 	Dir      string `yaml:"dir"`       // absolute, clean; the server writes here
 	MaxEntry string `yaml:"max_entry"` // size cap of one entry, default 100MiB
+	// MaxSize is the size cap of the whole store: the server deletes the least recently used entries down to 85% of
+	// it when a store goes over. Empty or 0B = no cap, only `silo apply` frees it.
+	MaxSize string `yaml:"max_size,omitempty"`
 }
 
 // BuildCacheMaxEntry is the entry cap in bytes (default 100 MiB).
@@ -207,6 +210,16 @@ func (c *Config) BuildCacheMaxEntry() int64 {
 		}
 	}
 	return 100 << 20
+}
+
+// BuildCacheMaxSize is the cap of the whole store in bytes, 0 for none (the default).
+func (c *Config) BuildCacheMaxSize() int64 {
+	if c.BuildCache != nil && c.BuildCache.MaxSize != "" {
+		if n, err := units.Parse(c.BuildCache.MaxSize); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }
 
 // GradleRO tells `silo apply` to keep a read-only dependency cache for jobs on this host: the union of the
@@ -726,11 +739,12 @@ type Databases struct {
 
 // PostgresDB is the warm Postgres engine of a host: one container on a tmpfs data directory.
 type PostgresDB struct {
-	Image        string `yaml:"image"`         // default postgres:18 (templates use STRATEGY FILE_COPY, which needs 15+)
-	TmpfsSize    string `yaml:"tmpfs_size"`    // RAM cap of the data directory, default 4GiB
-	MaxTemplates int    `yaml:"max_templates"` // default 64: the idlest template goes first when more exist; -1 = no count limit, only RAM evicts
-	MaxLeases    int    `yaml:"max_leases"`    // default 32 live leases per host
-	Port         int    `yaml:"port"`          // host port on 127.0.0.1 and the docker bridge, default 54329
+	Image        string `yaml:"image"`            // default postgres:18 (templates use STRATEGY FILE_COPY, which needs 15+)
+	TmpfsSize    string `yaml:"tmpfs_size"`       // RAM cap of the data directory, default 4GiB
+	MaxTemplates int    `yaml:"max_templates"`    // default 64: the idlest template goes first when more exist; -1 = no count limit, only RAM evicts
+	MaxLeases    int    `yaml:"max_leases"`       // default 32 live leases per host
+	Port         int    `yaml:"port"`             // host port on 127.0.0.1 and the docker bridge, default 54329
+	Spares       *int   `yaml:"spares,omitempty"` // ready copies kept per recently leased template, 0 to 8, default 2; 0 = none
 }
 
 // Defaults of the engine, applied by PostgresOrDefault.
@@ -740,6 +754,9 @@ const (
 	DefaultPGMaxTemplates = 64 // a guard against thousands of small ones: RAM is the limit that should bind
 	DefaultPGMaxLeases    = 32
 	DefaultPGPort         = 54329
+
+	DefaultSpares = 2
+	MaxSpares     = 8 // each one is a whole copy of its template in RAM
 )
 
 // PGSettings are the engine settings with every default filled in.
@@ -749,11 +766,12 @@ type PGSettings struct {
 	MaxTemplates int // -1 = no count limit
 	MaxLeases    int
 	Port         int
+	Spares       int // ready copies per recently leased template, 0 = none
 }
 
 // PostgresOrDefault is the postgres engine of this host with defaults; it works with no databases: block at all.
 func (c *Config) PostgresOrDefault() (PGSettings, error) {
-	s := PGSettings{Image: DefaultPGImage, TmpfsBytes: DefaultPGTmpfs, MaxTemplates: DefaultPGMaxTemplates, MaxLeases: DefaultPGMaxLeases, Port: DefaultPGPort}
+	s := PGSettings{Image: DefaultPGImage, TmpfsBytes: DefaultPGTmpfs, MaxTemplates: DefaultPGMaxTemplates, MaxLeases: DefaultPGMaxLeases, Port: DefaultPGPort, Spares: DefaultSpares}
 	p := c.Databases.Postgres
 	if p == nil {
 		return s, nil
@@ -784,6 +802,12 @@ func (c *Config) PostgresOrDefault() (PGSettings, error) {
 			*f.out = f.in
 		}
 	}
+	if p.Spares != nil {
+		if *p.Spares < 0 || *p.Spares > MaxSpares {
+			return s, fmt.Errorf("databases.postgres.spares: %d is not between 0 and %d", *p.Spares, MaxSpares)
+		}
+		s.Spares = *p.Spares
+	}
 	return s, nil
 }
 
@@ -800,6 +824,11 @@ func (c *Config) compileBuildCache() error {
 	if b.MaxEntry != "" {
 		if n, err := units.Parse(b.MaxEntry); err != nil || n <= 0 {
 			return fmt.Errorf("build_cache.max_entry: bad size %q", b.MaxEntry)
+		}
+	}
+	if b.MaxSize != "" {
+		if n, err := units.Parse(b.MaxSize); err != nil || n < 0 {
+			return fmt.Errorf("build_cache.max_size: bad size %q", b.MaxSize)
 		}
 	}
 	for _, ch := range c.Caches {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/your-moon/silo/internal/alerts"
+	"github.com/your-moon/silo/internal/buildcache"
 	"github.com/your-moon/silo/internal/ci"
 	"github.com/your-moon/silo/internal/insight"
 	"github.com/your-moon/silo/internal/jobs"
@@ -306,4 +307,16 @@ func (o *Own) Memo(in []memo.Stats) []memo.Stats {
 		return in
 	}
 	return slices.DeleteFunc(slices.Clone(in), func(m memo.Stats) bool { return !o.Shows(m.Label) })
+}
+
+// BuildCacheProjects keeps the build cache of the team's projects. A namespace whose project nobody has named is not
+// shown: it may be another team's.
+func (o *Own) BuildCacheProjects(in []buildcache.ProjectStats) []buildcache.ProjectStats {
+	if o == nil {
+		return in
+	}
+	return slices.DeleteFunc(slices.Clone(in), func(p buildcache.ProjectStats) bool {
+		id, _ := namespaceProject(p.Namespace)
+		return !o.Shows(o.ids[id])
+	})
 }

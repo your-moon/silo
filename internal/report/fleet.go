@@ -202,6 +202,8 @@ type FleetOpts struct {
 	Memo    []memo.Stats        // `silo memo` hits and misses per project: the "Skipped steps" section
 
 	BuildCache []buildcache.ProtoStats // remote build cache, one row per protocol: the "Build cache" section
+
+	BuildCacheProjects []buildcache.ProjectStats // the same per project; under ui_projects through Own.BuildCacheProjects
 }
 
 type buildCacheView struct {
@@ -377,6 +379,8 @@ type CachesPage struct {
 	Prewarm    []prewarmView
 	DBs        []dbHostView
 	BuildCache []buildCacheView
+
+	BuildCacheProjects []buildCacheProjRow // BuildCache per project, the largest first
 }
 
 // Caches builds the caches page.
@@ -387,6 +391,7 @@ func Caches(now time.Time, o FleetOpts) CachesPage {
 		pg.BuildCache = append(pg.BuildCache, buildCacheView{Proto: b.Proto, Entries: fmt.Sprint(b.Entries), Size: units.Human(b.Bytes),
 			Hits: fmt.Sprint(b.Hits), Misses: fmt.Sprint(b.Misses), Rate: fmt.Sprintf("%.0f%%", 100*b.HitRate()), Puts: fmt.Sprint(b.Puts), Rejected: fmt.Sprint(b.Rejected)})
 	}
+	pg.BuildCacheProjects = buildCacheProjects(o.BuildCacheProjects, o.CI, o.GitLab)
 	return pg
 }
 

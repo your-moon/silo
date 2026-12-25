@@ -45,10 +45,12 @@ migrations ran once`. `--per-package N` leases N databases and adds `DATABASE_UR
   template, marks it `IS_TEMPLATE` with connections off and leases from it. Callers with the same key that arrive
   meanwhile wait for that one build. A migrate command that fails leaves no template, and the next waiting caller
   gets the build.
-- Warm spare: after a lease (and after a build) the daemon makes one more copy in the background for that template,
-  but only if the template was used in the last 24 hours. The next lease takes it with a rename (about 1 ms instead
-  of the copy) and the refill starts again. Spares count against `max_leases` and the tmpfs mark (none is made above
-  90%); under RAM pressure spares go before any template.
+- Warm spares: after a lease (and after a build) the daemon makes copies in the background until the template has
+  `spares` ready ones (default 2), but only if the template was used in the last 24 hours. A lease takes one with a
+  rename (about 1 ms instead of the copy), so that many jobs that start together each get theirs at once, and so do
+  the databases of one `--per-package` lease; the rest are copies. Then the refill starts again. Spares count against
+  `max_leases` and the tmpfs mark (none is made above 90%). A lease that needs the room drops spares, other
+  templates' first, and under RAM pressure spares go before any template. `spares: 0` makes none.
 - Everything `silo db` knows is in the databases' own comments (`COMMENT ON DATABASE`): project, job id, build
   time, expiry, last lease. A restarted daemon reads it back.
 
@@ -95,6 +97,7 @@ databases:
     max_templates: 64       # -1: no limit, only RAM evicts
     max_leases: 32          # live leases per host
     port: 54329             # on 127.0.0.1 and the bridge
+    spares: 2               # ready copies per recently leased template, 0 to 8; each takes the RAM of its template
 ```
 
 - Leases end by `silo db release` (or, with no name, every lease of `$CI_JOB_ID`), or at their TTL (`--ttl`, default

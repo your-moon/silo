@@ -13,7 +13,10 @@ import (
 	"github.com/your-moon/silo/internal/memo"
 )
 
-func withSpares(s *Settings) { s.NoSpare = false }
+// withSpares keeps one spare per template: the rules are the same for any number. The tests of more are at the end.
+func withSpares(s *Settings) { nSpares(1)(s) }
+
+func nSpares(n int) func(*Settings) { return func(s *Settings) { s.NoSpare, s.Spares = false, &n } }
 
 func spareNames(f *fakeEngine) []string {
 	var out []string
@@ -189,7 +192,7 @@ func TestSpareCountsAgainstTheRAMMark(t *testing.T) {
 
 func TestRAMPressureDropsSparesBeforeTemplates(t *testing.T) {
 	f, c := newFake(), newClock()
-	m := newMgr(f, c, func(s *Settings) { s.NoSpare = false; s.TmpfsBytes = 100 << 20 })
+	m := newMgr(f, c, func(s *Settings) { withSpares(s); s.TmpfsBytes = 100 << 20 })
 	ctx := context.Background()
 	mustBuild(t, m, leaseReq("a")) // template + lease + spare = 30 MiB
 	m.WaitIdle()
@@ -414,5 +417,222 @@ func TestLeaseGivesItsNamesBackBeforeTheRefillStarts(t *testing.T) {
 	m.WaitIdle()
 	if e.early.Load() {
 		t.Fatal("the refill started while the lease still held its names")
+	}
+}
+
+func leaseNames(f *fakeEngine) []string {
+	var out []string
+	for n := range f.names() {
+		if strings.HasPrefix(n, prefixLease) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func defaultSpares(s *Settings) { s.NoSpare = false } // Spares is not set
+
+func TestTwoLeasesAtOnceBothTakeASpareAndBothAreMadeAgain(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, defaultSpares)
+	mustBuild(t, m, leaseReq("a"))
+	m.WaitIdle()
+	if got := spareNames(f); len(got) != 2 {
+		t.Fatalf("two spares by default, got %v", got)
+	}
+	for round := range 2 {
+		f.copyDelay = 200 * time.Millisecond // a copy cannot pass for a rename
+		copies, renames := f.nCopies(), f.nRenames()
+		var got [2]LeaseResult
+		var errs [2]error
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				got[i], errs[i] = m.Lease(context.Background(), leaseReq(string(rune('b'+i))))
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i, r := range got {
+			if errs[i] != nil || !r.Spare || len(r.Leases) != 1 || r.CopyMS >= 200 {
+				t.Fatalf("round %d: lease %d must be a spare: %+v %v", round, i, r, errs[i])
+			}
+		}
+		if got[0].Leases[0].DB == got[1].Leases[0].DB || f.nRenames()-renames != 2 {
+			t.Fatalf("round %d: %v %v, %d renames", round, got[0].Leases, got[1].Leases, f.nRenames()-renames)
+		}
+		m.WaitIdle()
+		if s := spareNames(f); len(s) != 2 || f.nCopies()-copies != 2 {
+			t.Fatalf("round %d: both spares are made again, and no more: %v, %d copies", round, s, f.nCopies()-copies)
+		}
+		f.copyDelay = 0
+	}
+}
+
+func TestSparesSetting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*Settings)
+		want int
+	}{
+		{"unset", defaultSpares, 2}, {"0", nSpares(0), 0}, {"1", nSpares(1), 1}, {"5", nSpares(5), 5},
+		{"NoSpare wins", func(s *Settings) { nSpares(5)(s); s.NoSpare = true }, 0},
+	} {
+		f, c := newFake(), newClock()
+		m := newMgr(f, c, tc.set)
+		mustBuild(t, m, leaseReq("a"))
+		m.WaitIdle()
+		for range 3 { // asking again makes no more
+			m.refill(context.Background(), testKey, "p")
+		}
+		got := spareNames(f)
+		for i := range tc.want {
+			if !f.names()[SpareName(testKey, i)] {
+				t.Errorf("%s: no %s", tc.name, SpareName(testKey, i))
+			}
+		}
+		if len(got) != tc.want {
+			t.Errorf("%s: %d spares, want %d: %v", tc.name, len(got), tc.want, got)
+		}
+	}
+}
+
+func TestPerPackageLeaseTakesEveryReadySpare(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, nSpares(2))
+	mustBuild(t, m, leaseReq("a"))
+	m.WaitIdle()
+	copies := f.nCopies()
+	req := leaseReq("b")
+	req.N = 3
+	res, err := m.Lease(context.Background(), req)
+	if err != nil || !res.Spare || len(res.Leases) != 3 || f.nRenames() != 2 {
+		t.Fatalf("%+v %v, %d renames", res, err, f.nRenames())
+	}
+	m.WaitIdle()
+	if n := f.nCopies() - copies; n != 3 || len(spareNames(f)) != 2 || len(leaseNames(f)) != 4 { // the third lease, and two spares
+		t.Fatalf("%d copies, spares %v, leases %v", n, spareNames(f), leaseNames(f))
+	}
+}
+
+func TestManySparesStayWithinMaxLeasesAndGiveWay(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, func(s *Settings) { nSpares(8)(s); s.MaxLeases = 4 })
+	other := Key(KeyInputs{Engine: "postgres", ImageID: "sha256:fake", Migrate: "other"})
+	mustBuild(t, m, LeaseRequest{Key: other, Project: "o", Holder: "job-o"})
+	m.WaitIdle()
+	if n := len(spareNames(f)); n != 3 {
+		t.Fatalf("1 lease and 3 spares fill max_leases: %v", spareNames(f))
+	}
+	for i := range 3 { // every place the spares hold is a lease's when a job asks
+		req := leaseReq(string(rune('a' + i)))
+		if i == 0 {
+			mustBuild(t, m, req)
+		} else if _, err := m.Lease(context.Background(), req); err != nil {
+			t.Fatalf("a spare must never make a real lease fail: %v", err)
+		}
+		m.WaitIdle()
+		if n := len(spareNames(f)) + len(leaseNames(f)); n != 4 {
+			t.Fatalf("lease %d: leases %v and spares %v, max_leases is 4", i, leaseNames(f), spareNames(f))
+		}
+	}
+	if len(leaseNames(f)) != 4 {
+		t.Fatalf("%v", leaseNames(f))
+	}
+	if _, err := m.Lease(context.Background(), leaseReq("z")); !errors.Is(err, ErrLeaseLimit) {
+		t.Fatalf("want the lease limit, got %v", err)
+	}
+}
+
+func TestManySparesStopAtTheRAMMark(t *testing.T) {
+	f, c := newFake(), newClock()
+	// 10 MiB per database: template + lease + 2 spares = 40 MiB; a third would make 50, above 90% of 50 MiB
+	m := newMgr(f, c, func(s *Settings) { nSpares(8)(s); s.TmpfsBytes = 50 << 20 })
+	mustBuild(t, m, leaseReq("a"))
+	m.WaitIdle()
+	if got := spareNames(f); len(got) != 2 {
+		t.Fatalf("want the 2 that fit under the high-water mark, got %v", got)
+	}
+}
+
+// Refills of several templates at once look at the same free places and the same free RAM.
+func TestRefillsAtOnceDoNotOverfillTheHost(t *testing.T) {
+	for name, limit := range map[string]func(*Settings){
+		"max_leases": func(s *Settings) { s.MaxLeases = 10 },
+		"RAM":        func(s *Settings) { s.TmpfsBytes = 160 << 20 }, // 144 MiB is the mark: 14 databases of 10 MiB
+	} {
+		f, c := newFake(), newClock()
+		m := newMgr(f, c, func(s *Settings) { limit(s) })
+		var keys []string
+		for i := range 6 {
+			keys = append(keys, Key(KeyInputs{Engine: "postgres", ImageID: "sha256:fake", Migrate: string(rune('a' + i))}))
+			mustBuild(t, m, LeaseRequest{Key: keys[i], Project: "p", Holder: "h"})
+		}
+		m.WaitIdle()
+		nSpares(4)(&m.Set)
+		f.copyDelay = 5 * time.Millisecond
+		var wg sync.WaitGroup
+		for _, k := range keys {
+			wg.Add(1)
+			go func() { defer wg.Done(); m.refill(context.Background(), k, "p") }()
+		}
+		wg.Wait()
+		dbs, spares := len(f.names()), len(spareNames(f))
+		if want := map[string]int{"max_leases": 4, "RAM": 2}[name]; spares != want {
+			t.Errorf("%s: %d spares of %d databases, want %d", name, spares, dbs, want)
+		}
+	}
+}
+
+func TestSweepDropsSparesBeyondTheSetting(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, nSpares(4))
+	mustBuild(t, m, leaseReq("a"))
+	m.WaitIdle()
+	for _, want := range []int{4, 1, 0} { // the daemon starts again with fewer
+		m2 := newMgr(f, c, nSpares(want))
+		if _, err := m2.Sweep(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := spareNames(f); len(got) != want {
+			t.Errorf("spares: %d leaves %v", want, got)
+		}
+	}
+}
+
+// slowRows runs between once, after the first measuring of the databases and before its caller gets the answer.
+type slowRows struct {
+	*fakeEngine
+	once    sync.Once
+	between func()
+}
+
+func (e *slowRows) Rows(ctx context.Context) ([]Row, error) {
+	rows, err := e.fakeEngine.Rows(ctx)
+	e.once.Do(e.between)
+	return rows, err
+}
+
+// Measuring takes a while. A place that another template's refill took meanwhile is not free any more.
+func TestRefillCountsWhatWasMadeWhileItMeasured(t *testing.T) {
+	f, c := newFake(), newClock()
+	m := newMgr(f, c, func(s *Settings) { s.MaxLeases = 3 })
+	other := Key(KeyInputs{Engine: "postgres", ImageID: "sha256:fake", Migrate: "other"})
+	mustBuild(t, m, leaseReq("a"))
+	mustBuild(t, m, LeaseRequest{Key: other, Project: "o", Holder: "job-o"}) // 2 leases: room for one spare
+	m.WaitIdle()
+	nSpares(1)(&m.Set)
+	e := &slowRows{fakeEngine: f}
+	e.between = func() {
+		f.CreateFromTemplate(context.Background(), SpareName(other, 0), TemplateName(other), Meta{Kind: "spare", Key: other}.comment())
+	}
+	m.Eng = e
+	m.refill(context.Background(), testKey, "p")
+	if got := spareNames(f); len(got) != 1 || got[0] != SpareName(other, 0) {
+		t.Fatalf("2 leases and %v, max_leases is 3", got)
 	}
 }
