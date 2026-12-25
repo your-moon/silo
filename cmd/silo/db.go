@@ -72,7 +72,11 @@ func cmdDBServe(args []string) error {
 	defer os.Remove(path)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintf(os.Stderr, "silo db serve: %s on %s, tmpfs %s, up to %d templates and %d leases\n", set.Image, path, units.Human(set.TmpfsBytes), set.MaxTemplates, set.MaxLeases)
+	tplLimit := fmt.Sprintf("up to %d templates", set.MaxTemplates)
+	if set.MaxTemplates <= 0 {
+		tplLimit = "RAM-limited templates"
+	}
+	fmt.Fprintf(os.Stderr, "silo db serve: %s on %s, tmpfs %s, %s and %d leases\n", set.Image, path, units.Human(set.TmpfsBytes), tplLimit, set.MaxLeases)
 	return (&db.Server{M: m, Log: os.Stderr}).Serve(ctx, l, *sweep)
 }
 

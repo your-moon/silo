@@ -21,6 +21,8 @@ const (
 	Retention = 14 * 24 * time.Hour
 	// MaxPerProject is the most records one project keeps (Store.Max); the oldest go first.
 	MaxPerProject = 50000
+	// MaxArtifactBytesPerProject caps total stored artifact bytes per project namespace (Store.MaxArtifactBytes).
+	MaxArtifactBytesPerProject int64 = 4 << 30
 	// pruneEvery is how often a write pays for listing a project's directory.
 	pruneEvery = 10 * time.Minute
 	// orphanAfter is how long an artifact without a record stays: a client uploads first and records after that.
@@ -70,6 +72,8 @@ type Store struct {
 	Max int // records kept per project
 	// MaxArtifact is the size cap of one artifact.
 	MaxArtifact int64
+	// MaxArtifactBytes caps total artifact bytes kept per project namespace (oldest evicted first; <= 0 disables).
+	MaxArtifactBytes int64
 
 	mu       sync.Mutex
 	lastPrun map[string]time.Time
@@ -77,7 +81,7 @@ type Store struct {
 }
 
 func NewStore(dir string) *Store {
-	return &Store{Dir: dir, Now: time.Now, Max: MaxPerProject, MaxArtifact: MaxArtifact, lastPrun: map[string]time.Time{}, stats: map[string]*Stats{}}
+	return &Store{Dir: dir, Now: time.Now, Max: MaxPerProject, MaxArtifact: MaxArtifact, MaxArtifactBytes: MaxArtifactBytesPerProject, lastPrun: map[string]time.Time{}, stats: map[string]*Stats{}}
 }
 
 // ProjectDir is where a project's records live: its identity hashed, so a path never reaches the file system.
@@ -232,6 +236,8 @@ func (s *Store) OpenArtifact(project, key string) (*os.File, int64, error) {
 		f.Close()
 		return nil, 0, err
 	}
+	now := s.Now()
+	_ = os.Chtimes(s.artifactPath(project, key), now, now)
 	return f, fi.Size(), nil
 }
 
@@ -316,9 +322,40 @@ func (s *Store) prune(dir string) {
 	for _, r := range keep {
 		recorded[r.name[:64]] = true
 	}
+	type art struct {
+		name string
+		key  string
+		size int64
+		t    time.Time
+	}
+	var keptArts []art
+	var totalBytes int64
 	for _, e := range arts { // also the .tmp- files of uploads that never ended
-		if fi, err := e.Info(); err == nil && !recorded[strings.TrimSuffix(e.Name(), artifactExt)] && now.Sub(fi.ModTime()) > orphanAfter {
-			os.Remove(filepath.Join(dir, artifactDir, e.Name()))
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		key := strings.TrimSuffix(e.Name(), artifactExt)
+		if !recorded[key] {
+			if now.Sub(fi.ModTime()) > orphanAfter {
+				os.Remove(filepath.Join(dir, artifactDir, e.Name()))
+			}
+			continue
+		}
+		if strings.HasSuffix(e.Name(), artifactExt) && ValidKey(key) {
+			keptArts = append(keptArts, art{name: e.Name(), key: key, size: fi.Size(), t: fi.ModTime()})
+			totalBytes += fi.Size()
+		}
+	}
+	if s.MaxArtifactBytes > 0 && totalBytes > s.MaxArtifactBytes {
+		sort.Slice(keptArts, func(i, j int) bool { return keptArts[i].t.Before(keptArts[j].t) })
+		for _, a := range keptArts {
+			if totalBytes <= s.MaxArtifactBytes {
+				break
+			}
+			os.Remove(filepath.Join(dir, artifactDir, a.name))
+			os.Remove(filepath.Join(dir, a.key+".json"))
+			totalBytes -= a.size
 		}
 	}
 }

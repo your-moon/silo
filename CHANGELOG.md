@@ -8,6 +8,26 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Added
 
+- **Insights page (`/insights` and `/api/v1/ui/insights`)**: ranks the week's CI waste — queue waits and short jobs
+  that belong on a fast runner, flaky retries (same commit + job name failing then passing), overlapping pipelines on
+  the same commit, cleared and cold caches, and unattributed `unknown`-owner disk items with copy-paste `owners:`
+  rules for `fleet.yaml`.
+- **Job times by job name and slowdown detection** on `/jobs`: expands each project into per-job-name p50/p90, flake
+  counts, and a "Slowed down recently" banner when the last 48 hours regress over the earlier baseline.
+- **Live UI updates (`/api/v1/ui/events`)**: Server-Sent Events push a lightweight signal whenever snapshots, pulses,
+  or GitLab waiting queues change, falling back to 15 s polling when disconnected.
+- **`silo memo --out PATH` (with `--max-out-size`)**: packs declared build outputs into a deterministic gzipped tar
+  after a pass, uploads to branch-isolated artifact storage (capped per project), verifies SHA-256 on hit, and
+  atomically restores outputs (failing open to running the command on any error).
+- **Universal polyglot build cache**: Turborepo (`/v8/artifacts/{hash}`), Rust/C++ `sccache` WebDAV (`/sccache/{path...}`,
+  including `PROPFIND`/`MKCOL`), and HTTP CAS (`/cas/{key}`, `/ac/{key}`), sharing project and branch isolation,
+  single-file transparent on-disk gzip compression (`SILOGZ1`) with zero-recompression passthrough, and single-roundtrip
+  `GET /go/cache/action/{aid}` for `silo gocacheprog`.
+- **`silo hook env` and `silo hook post-build`**: zero-touch runner integration from `pre_build_script` /
+  `post_build_script` that auto-configures `GOCACHEPROG`, Gradle init/RO cache, `sccache` (probing server availability
+  first), and Turborepo without printing `$CI_JOB_TOKEN`, and releases `silo db` leases on job exit.
+- **`silo wait-io --max-cpu-psi` and `--max-mem-psi`**: extends the fail-open PSI admission gate to CPU and memory
+  pressure alongside I/O.
 - `ui_projects` in `fleet.yaml`: the web app names only the listed groups and projects. Other teams' jobs still show as
   taken slots, without a name.
 - With a GitLab token the first page lists which jobs wait, a row per pipeline, and what each waits for: a free slot on
@@ -45,6 +65,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- `databases.postgres.max_templates` now defaults to `64` (was `8`), and `-1` disables the count cap so eviction is
+  driven purely by tmpfs RAM headroom.
+- `silo pulse` now carries the host's latest `silo db` status every minute, and `silo serve` prefers it over the
+  15-minute scan copy.
 - Cleanup keeps warm cache. A disk below its reserve gets it back from anything it may evict, as before, but the margin
   on top (a quarter of the reserve, at least 5 GiB) now comes only from data nobody used for a day. Before, a disk
   2 GiB short could lose every Go build file older than two hours, and the next jobs compiled from nothing.
@@ -58,6 +82,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Healthy `silo db serve` daemons are no longer falsely flagged stale for 10 of every 15 minutes when `db-status.json`
+  comes from a 15-minute scan snapshot.
+- Dedicated mounts that hold only measure-only shared services (such as a separate BuildKit partition) no longer cause
+  perpetual `apply-below` alerts or block `prewarm` on other healthy disks.
 - A template could be left without its ready copy when the leases were near `max_leases`: right after a lease the
   refill sometimes still counted the copy just handed out as one being made.
 - A canceled job no longer counts as failed.

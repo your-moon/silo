@@ -1,6 +1,9 @@
 package memo
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -126,5 +129,56 @@ func TestStoreMaxRecordsOldestGo(t *testing.T) {
 	s.Put("p2", k1, Record{})
 	if count(t, s, "p2") != 1 {
 		t.Error("the other project lost a record")
+	}
+}
+
+func TestStoreMaxArtifactBytesEvictsOldest(t *testing.T) {
+	s, now := newStore(t)
+	s.MaxArtifactBytes = 250 // fits two 100-byte artifacts, not three
+	blob := bytes.Repeat([]byte("a"), 100)
+	sum := sha256.Sum256(blob)
+	sha := hex.EncodeToString(sum[:])
+
+	put := func(k string) {
+		t.Helper()
+		if err := s.PutArtifact("p1", k, bytes.NewReader(blob), int64(len(blob)), sha); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put("p1", k, Record{Name: "build", ArtifactSHA256: sha, ArtifactSize: int64(len(blob))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kA, kB, kC := key(1), key(2), key(3)
+	put(kA)
+	*now = now.Add(2 * time.Minute)
+	put(kB)
+	// Touch kA via OpenArtifact so kB becomes the oldest used artifact.
+	*now = now.Add(2 * time.Minute)
+	f, _, err := s.OpenArtifact("p1", kA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	*now = now.Add(pruneEvery)
+	put(kC) // triggers prune: 300B > 250B -> kB should be evicted, kA and kC kept
+
+	if _, _, err := s.OpenArtifact("p1", kB); err == nil {
+		t.Error("oldest unused artifact kB survived cap")
+	}
+	if _, ok := s.Peek("p1", kB); ok {
+		t.Error("record for evicted artifact kB survived cap")
+	}
+	for _, k := range []string{kA, kC} {
+		f, _, err := s.OpenArtifact("p1", k)
+		if err != nil {
+			t.Errorf("expected artifact %s to survive: %v", k[:8], err)
+			continue
+		}
+		f.Close()
+		if _, ok := s.Peek("p1", k); !ok {
+			t.Errorf("expected record %s to survive", k[:8])
+		}
 	}
 }

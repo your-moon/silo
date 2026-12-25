@@ -202,7 +202,8 @@ const (
 func withDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d := apiTimeout
-		if buildcache.IsStreamPath(r.URL.Path) || r.URL.Path == "/download/silo" {
+		if buildcache.IsStreamPath(r.URL.Path) || r.URL.Path == "/download/silo" ||
+			(strings.HasPrefix(r.URL.Path, "/api/v1/memo/") && strings.HasSuffix(r.URL.Path, "/artifact")) {
 			d = streamTimeout
 		}
 		rc := http.NewResponseController(w)

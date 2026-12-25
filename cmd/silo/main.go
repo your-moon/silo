@@ -48,9 +48,9 @@ const usage = `silo: cache manager for self-hosted CI disks. scan, plan, report,
   silo gradle init [GRADLE_USER_HOME] | seed-ro --from GLOB... --to DIR                      # see Gradle
   silo gocacheprog [--dir DIR] [--server URL] [--read-only]                                   # Go 1.24+ GOCACHEPROG remote build cache
   silo hook   env [--dir DIR] [--server URL] [--read-only] | post-build                       # for a runner's pre_build_script and post_build_script
-  silo wait-io [--threshold PCT] [--metric full|some] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI I/O pressure drops (fail-open)
-  silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--server URL] -- CMD ARGS...
-                 in a CI job: skips CMD when this project already passed it on exactly these inputs; any doubt runs CMD
+  silo wait-io [--threshold PCT] [--metric full|some] [--max-cpu-psi PCT] [--max-mem-psi PCT] [--timeout DUR] [--poll DUR] [--quiet]  # wait until PSI pressure drops (fail-open)
+  silo memo   [--name N] [--key-files GLOB]... [--key-env VAR]... [--key-image IMAGE]... [--out PATH]... [--max-out-size SIZE] [--server URL] -- CMD ARGS...
+                 in a CI job: skips CMD when this project already passed it on exactly these inputs (restoring --out if set); any doubt runs CMD
   silo db serve   [--socket PATH] [--socket-group GROUP] [--config FILE] [--state-dir DIR] [--sweep-every 1m] [--no-bridge]
                  the host's warm database engine: a Postgres on tmpfs (databases.postgres in the config), leased over a unix socket
   silo db lease   --migrations DIR --migrate 'CMD' [--engine postgres] [--key-files GLOB]... [--ttl 2h] [--per-package N] [--host H]
